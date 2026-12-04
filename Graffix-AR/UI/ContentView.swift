@@ -92,11 +92,13 @@ struct ContentView: View {
         Task {
             defer { isSaving = false }
             let coordinate = await location.locationForSave()?.coordinate
-            let bytes = viewModel.engine.serializeCanvas()
             do {
+                let title = LocalWorkStore.defaultTitle()
+                try viewModel.engine.setTitle(title: title)
+                let bytes = try viewModel.engine.serializeCanvas()
                 _ = try worksStore.save(
                     canvasBytes: bytes,
-                    title: LocalWorkStore.defaultTitle(),
+                    title: title,
                     coordinate: coordinate
                 )
                 showToast(coordinate != nil

@@ -112,12 +112,26 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
             lidarCenterDepthM: centerDepth(frame),
             tracking: tracking,
             spraying: sprayInput.value,
-            dtSeconds: Float(dt)
+            dtSeconds: Float(dt),
+            pressureBps: 10_000,
+            tiltMdeg: Int32((asin(max(-1, min(1, forward.y))) * 180_000 / .pi).rounded()),
+            material: .concrete,
+            cap: engine.cap(),
+            finish: .matte,
+            layerId: 1,
+            ambientLux: frame.lightEstimate.flatMap {
+                let value = $0.ambientIntensity
+                return value.isFinite && value >= 0 ? UInt32(clamping: Int64(min(value, CGFloat(UInt32.max)).rounded())) : nil
+            },
+            sunElevationMdeg: nil
         )
         pendingUpserts.removeAll(keepingCapacity: true)
         pendingRemovals.removeAll(keepingCapacity: true)
 
-        let output = engine.tick(input: input)
+        guard let output = try? engine.tick(input: input) else {
+            engine.stopSensory()
+            return
+        }
         let planesSnapshot = planesByID
         Task { @MainActor [weak self] in
             guard let self, let viewModel = self.viewModel else { return }
@@ -129,7 +143,13 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
-        // Session interruption ends are handled by ARView; nothing to feed the core.
+        engine.stopSensory()
+        lastFrameTimestamp = nil
+    }
+
+    func sessionWasInterrupted(_ session: ARSession) {
+        engine.stopSensory()
+        lastFrameTimestamp = nil
     }
 
     // MARK: - Plane conversion (pure data shuffling, no spray math)

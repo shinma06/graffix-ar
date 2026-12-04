@@ -4,14 +4,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::canvas::Stroke;
+use crate::canvas::{local_frame, Drawing};
 use crate::export::{Plan, TimelapseExport, TimelapseExportPlanF, TimelapseExportRequestF};
 use crate::ffi::{ColorF, CoreError};
-use crate::palette;
-use crate::raster::{Paint, PaintLayer, View};
+use crate::ffi::{MarkKindF, WallReplayFrameF, WorkId};
+use crate::live::LiveRaster;
+use crate::raster::View;
 use crate::scene::{self, Bounds, Framing, Lighting, Material, Scene, WallColor};
 use crate::serialize;
-use crate::timelapse::{MarkKind, Timeline};
+use crate::timelapse::Timeline;
 
 /// Largest image side the core renders, pixels.
 const MAX_IMAGE_SIDE: u32 = 2048;
@@ -19,7 +20,6 @@ const MAX_IMAGE_SIDE: u32 = 2048;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum SceneLightingF {
     Day,
-    Overcast,
     Dusk,
     Night,
 }
@@ -27,9 +27,8 @@ pub enum SceneLightingF {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum WallMaterialF {
     Concrete,
-    Shutter,
+    MetalShutter,
     Brick,
-    Plaster,
 }
 
 /// Wall recolor (stable identifier; display labels live in the shell).
@@ -118,15 +117,13 @@ impl From<SceneConfigF> for Scene {
         Scene {
             lighting: match c.lighting {
                 SceneLightingF::Day => Lighting::Day,
-                SceneLightingF::Overcast => Lighting::Overcast,
                 SceneLightingF::Dusk => Lighting::Dusk,
                 SceneLightingF::Night => Lighting::Night,
             },
             material: match c.material {
                 WallMaterialF::Concrete => Material::Concrete,
-                WallMaterialF::Shutter => Material::Shutter,
+                WallMaterialF::MetalShutter => Material::MetalShutter,
                 WallMaterialF::Brick => Material::Brick,
-                WallMaterialF::Plaster => Material::Plaster,
             },
             wall_color: c.wall_color.map(WallColor::from),
         }
@@ -175,7 +172,6 @@ pub fn supported_scene_lightings() -> Vec<SceneLightingF> {
         .iter()
         .map(|l| match l {
             Lighting::Day => SceneLightingF::Day,
-            Lighting::Overcast => SceneLightingF::Overcast,
             Lighting::Dusk => SceneLightingF::Dusk,
             Lighting::Night => SceneLightingF::Night,
         })
@@ -189,9 +185,8 @@ pub fn supported_wall_materials() -> Vec<WallMaterialF> {
         .iter()
         .map(|m| match m {
             Material::Concrete => WallMaterialF::Concrete,
-            Material::Shutter => WallMaterialF::Shutter,
+            Material::MetalShutter => WallMaterialF::MetalShutter,
             Material::Brick => WallMaterialF::Brick,
-            Material::Plaster => WallMaterialF::Plaster,
         })
         .collect()
 }
@@ -223,39 +218,32 @@ pub fn scene_viewing_range() -> ViewingRangeF {
 /// Incremental timelapse paint layer: replaying forward only stamps the
 /// newly revealed marks.
 pub(crate) struct ReplayCache {
-    layer: PaintLayer,
+    raster: LiveRaster,
     marks_drawn: usize,
 }
-
 #[derive(uniffi::Object)]
 pub struct SavedWork {
-    strokes: Vec<Stroke>,
-    created: u64,
+    doc: Drawing,
     timeline: Timeline,
     bounds: Option<Bounds>,
 }
-
 impl SavedWork {
-    fn from_strokes(strokes: Vec<Stroke>, created: u64) -> Self {
-        let timeline = Timeline::build(&strokes);
-        let bounds = Bounds::of(
-            strokes.iter().flat_map(|s| s.dabs.iter()),
-            strokes.iter().flat_map(|s| s.drips.iter()),
-        );
-        Self {
-            strokes,
-            created,
-            timeline,
-            bounds,
-        }
-    }
-
     fn view(&self, framing: Framing, width: u32, height: u32) -> View {
         let w = width.clamp(1, MAX_IMAGE_SIDE);
         let h = height.clamp(1, MAX_IMAGE_SIDE);
         scene::view_for(self.bounds, framing, w, h)
     }
 
+    fn memory(&self) -> usize {
+        self.doc
+            .strokes
+            .iter()
+            .map(|s| s.marks.capacity() * size_of::<crate::ffi::MarkF>() + 128)
+            .sum::<usize>()
+            + self.timeline.memory()
+            + self.doc.layers.capacity() * size_of::<crate::ffi::LayerF>()
+            + self.doc.title.capacity()
+    }
     /// Video export framing: the whole work, so the picture does not move
     /// while it grows.
     pub(crate) fn fit_view(&self, width: u32, height: u32) -> View {
@@ -269,101 +257,116 @@ impl SavedWork {
         view: View,
         t_ms: u32,
         scene: Scene,
-    ) -> RasterImageF {
-        let target = self.timeline.progress(t_ms).visible_marks;
-        let reusable = cache
-            .as_ref()
-            .is_some_and(|c| c.layer.view == view && c.marks_drawn <= target);
-        if !reusable {
-            *cache = Some(ReplayCache {
-                layer: PaintLayer::new(view),
-                marks_drawn: 0,
-            });
+    ) -> Result<RasterImageF, CoreError> {
+        let n = self.timeline.count(t_ms);
+        let clock = if n == self.timeline.marks.len() {
+            self.doc.canvas_ms
+        } else {
+            self.timeline.marks[n - 1]
+                .time
+                .saturating_add(t_ms.saturating_sub(self.timeline.display_time(n - 1)))
+        };
+        if cache.as_ref().is_some_and(|c| c.marks_drawn > n) {
+            *cache = None
         }
-        let c = cache.as_mut().unwrap();
-        self.stamp(&mut c.layer, c.marks_drawn..target);
-        c.marks_drawn = target;
-        self.image(&c.layer, scene)
-    }
-
-    /// Stamp timeline marks `range` (paint order) into `layer`.
-    fn stamp(&self, layer: &mut PaintLayer, range: std::ops::Range<usize>) {
-        for m in &self.timeline.marks[range] {
-            let stroke = &self.strokes[m.stroke as usize];
-            let paint = Paint::from(palette::color(stroke.palette_index));
-            match m.kind {
-                MarkKind::Dab(i) => layer.stamp_dab(&stroke.dabs[i as usize], paint),
-                MarkKind::Drip(i) => layer.stamp_drip(&stroke.drips[i as usize], paint),
-            }
-        }
-    }
-
-    fn image(&self, layer: &PaintLayer, scene: Scene) -> RasterImageF {
-        let v = layer.view;
-        RasterImageF {
-            width: v.width,
-            height: v.height,
-            rgba: scene::compose(layer, scene, self.bounds),
-            view_width_m: v.width_m(),
-            view_height_m: v.height_m(),
-        }
+        let c = cache.get_or_insert_with(|| ReplayCache {
+            raster: LiveRaster::replay_view(&self.doc),
+            marks_drawn: 0,
+        });
+        // RGBA output plus the preview's nine blur rows, wall samples and row scratch.
+        let output = view.width as usize * (view.height as usize * 4 + 384);
+        c.raster.replay_marks(
+            &self.doc,
+            &self.timeline.marks[c.marks_drawn..n],
+            clock,
+            self.memory() + output,
+        )?;
+        c.marks_drawn = n;
+        let raster = &c.raster;
+        Ok(RasterImageF {
+            width: view.width,
+            height: view.height,
+            rgba: scene::compose(raster, view, scene, self.bounds, clock),
+            view_width_m: view.width_m(),
+            view_height_m: view.height_m(),
+        })
     }
 }
-
 #[uniffi::export]
 impl SavedWork {
-    /// Decode a saved work.
     #[uniffi::constructor]
     pub fn new(bytes: Vec<u8>) -> Result<Arc<Self>, CoreError> {
-        let (_frame, strokes, created) =
-            serialize::decode(&bytes).map_err(CoreError::CorruptData)?;
-        Ok(Arc::new(Self::from_strokes(strokes, created)))
+        let doc = serialize::decode(&bytes)?;
+        let timeline = Timeline::build(&doc);
+        let bounds = doc.bounds();
+        Ok(Arc::new(Self {
+            doc,
+            timeline,
+            bounds,
+        }))
     }
-
     pub fn info(&self) -> SavedWorkInfoF {
+        let count = |kind| {
+            self.doc
+                .strokes
+                .iter()
+                .flat_map(|s| &s.marks)
+                .filter(|m| m.kind == kind)
+                .count() as u32
+        };
         SavedWorkInfoF {
-            created_unix_time: self.created,
-            stroke_count: self.strokes.len() as u32,
-            dab_count: self.strokes.iter().map(|s| s.dabs.len() as u32).sum(),
-            drip_count: self.strokes.iter().map(|s| s.drips.len() as u32).sum(),
-            width_m: self.bounds.map_or(0.0, |b| b.width()),
-            height_m: self.bounds.map_or(0.0, |b| b.height()),
+            created_unix_time: self.doc.created_at_ms / 1000,
+            stroke_count: self.doc.strokes.len() as u32,
+            dab_count: count(MarkKindF::Dab),
+            drip_count: count(MarkKindF::Drip),
+            width_m: self.bounds.map_or(0., |b| b.width()),
+            height_m: self.bounds.map_or(0., |b| b.height()),
             timelapse_duration_ms: self.timeline.duration_ms,
-            has_recorded_timing: self.timeline.recorded,
+            has_recorded_timing: true,
         }
     }
-
-    /// The finished work in a simulated scene.
     pub fn render_scene(
         &self,
         scene: SceneConfigF,
         framing: FramingF,
         width: u32,
         height: u32,
-    ) -> RasterImageF {
-        let mut layer = PaintLayer::new(self.view(framing.into(), width, height));
-        self.stamp(&mut layer, 0..self.timeline.marks.len());
-        self.image(&layer, scene.into())
-    }
-
-    pub fn timelapse_progress(&self, t_ms: u32) -> TimelapseProgressF {
-        let p = self.timeline.progress(t_ms);
-        let d = self.timeline.duration_ms;
-        TimelapseProgressF {
-            completed_strokes: p.completed_strokes,
-            active_stroke: p.active_stroke,
-            visible_dabs: p.visible_dabs,
-            visible_drips: p.visible_drips,
-            fraction: if d == 0 {
-                1.0
-            } else {
-                (t_ms.min(d) as f32) / d as f32
-            },
+    ) -> Result<RasterImageF, CoreError> {
+        if matches!(framing,FramingF::ViewingDistance{meters} if !meters.is_finite()) {
+            return Err(CoreError::InvalidInput);
         }
+        self.render_replay(
+            &mut None,
+            self.view(framing.into(), width, height),
+            self.timeline.duration_ms,
+            scene.into(),
+        )
     }
-
-    /// A timelapse replay with its own render cache: independent replays
-    /// (players, previews) do not disturb each other or video exports.
+    pub fn wall_replay_frame(
+        &self,
+        work_id: WorkId,
+        t_ms: u32,
+    ) -> Result<WallReplayFrameF, CoreError> {
+        let duration_ms = self.doc.canvas_ms;
+        let t_ms = t_ms.min(duration_ms);
+        let n = self.timeline.marks.partition_point(|e| e.time <= t_ms);
+        let mut raster = LiveRaster::replay_view(&self.doc);
+        raster.replay_marks(&self.doc, &self.timeline.marks[..n], t_ms, self.memory())?;
+        let surface = raster.snapshot(local_frame().into(), self.memory())?;
+        Ok(WallReplayFrameF {
+            work_id,
+            t_ms,
+            duration_ms,
+            canvas_ms: t_ms,
+            view: surface.view,
+            layers: surface.layers,
+            patches: surface.patches,
+            complete: t_ms == duration_ms,
+        })
+    }
+    pub fn timelapse_progress(&self, t_ms: u32) -> TimelapseProgressF {
+        self.timeline.progress(t_ms)
+    }
     pub fn replay(self: Arc<Self>) -> Arc<TimelapseReplay> {
         Arc::new(TimelapseReplay {
             work: self,
@@ -409,7 +412,10 @@ impl TimelapseReplay {
         framing: FramingF,
         width: u32,
         height: u32,
-    ) -> RasterImageF {
+    ) -> Result<RasterImageF, CoreError> {
+        if matches!(framing,FramingF::ViewingDistance{meters} if !meters.is_finite()) {
+            return Err(CoreError::InvalidInput);
+        }
         let view = self.work.view(framing.into(), width, height);
         let mut cache = self.cache.lock().unwrap();
         self.work
@@ -418,43 +424,57 @@ impl TimelapseReplay {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::canvas::{Canvas, Dab, Drip, StrokeTiming};
-    use crate::math::Vec2;
-
-    fn work() -> Arc<SavedWork> {
-        let mut c = Canvas::new();
-        for (k, color) in [(0usize, 3u8), (1, 8)] {
-            let n = 12;
-            c.commit_stroke(Stroke {
-                palette_index: color,
-                dabs: (0..n)
-                    .map(|i| {
-                        Dab::circle(
-                            Vec2::new(-0.3 + i as f32 * 0.05, 0.2 * k as f32),
-                            0.06,
-                            0.9,
-                            0.4,
-                        )
-                    })
-                    .collect(),
-                drips: vec![Drip {
-                    uv: Vec2::new(0.0, 0.2 * k as f32),
-                    len: 0.2,
-                    width: 0.008,
-                    opacity: 0.9,
-                }],
-                timing: Some(StrokeTiming {
-                    start_ms: 2_000 * k as u32,
-                    dab_ms: (0..n as u32).map(|i| i * 20).collect(),
-                    drip_ms: vec![100],
-                }),
-            });
+    pub(crate) fn work() -> Arc<SavedWork> {
+        use crate::ffi::*;
+        let mut doc = Drawing {
+            created_at_ms: 1_731_650_000_000,
+            canvas_ms: 2220,
+            layers: vec![Drawing::base_layer()],
+            ..Drawing::default()
+        };
+        for k in 0..2 {
+            let dab = MarkF {
+                kind: MarkKindF::Dab,
+                offset_ms: 0,
+                u_m: 0.,
+                v_m: 0.2 * k as f32,
+                side_mm: 60,
+                up_mm: 60,
+                down_mm: 60,
+                flow_bps: 9000,
+                softness_bps: 4000,
+            };
+            let mut marks: Vec<_> = (0..12)
+                .map(|i| MarkF {
+                    u_m: -0.3 + i as f32 * 0.05,
+                    offset_ms: i * 20,
+                    ..dab
+                })
+                .collect();
+            marks.insert(
+                6,
+                MarkF {
+                    kind: MarkKindF::Drip,
+                    offset_ms: 100,
+                    side_mm: 3,
+                    up_mm: 0,
+                    down_mm: 70,
+                    softness_bps: 0,
+                    ..dab
+                },
+            );
+            doc.strokes.push(Arc::new(StrokeF {
+                layer_id: LayerId::BASE,
+                start_ms: k * 2000,
+                cap: SprayCapF::NYFat,
+                color: crate::palette::color(if k == 0 { 3 } else { 8 }),
+                marks,
+            }));
         }
-        SavedWork::new(serialize::encode(&c, 1_731_650_000)).unwrap()
+        SavedWork::new(serialize::encode(&doc).unwrap()).unwrap()
     }
-
     fn day_concrete() -> SceneConfigF {
         SceneConfigF {
             lighting: SceneLightingF::Day,
@@ -489,11 +509,8 @@ mod tests {
     fn supported_values_cover_every_variant() {
         use SceneLightingF::*;
         use WallMaterialF::*;
-        assert_eq!(supported_scene_lightings(), [Day, Overcast, Dusk, Night]);
-        assert_eq!(
-            supported_wall_materials(),
-            [Concrete, Shutter, Brick, Plaster]
-        );
+        assert_eq!(supported_scene_lightings(), [Day, Dusk, Night]);
+        assert_eq!(supported_wall_materials(), [Concrete, MetalShutter, Brick]);
         let colors = supported_wall_colors();
         assert_eq!(colors.len(), 6);
         for (c, &internal) in colors.iter().zip(scene::WALL_COLORS) {
@@ -522,44 +539,55 @@ mod tests {
     fn wall_color_none_keeps_the_material_color() {
         let w = work();
         let brick = |wall_color| SceneConfigF {
-            lighting: SceneLightingF::Overcast,
+            lighting: SceneLightingF::Day,
             material: WallMaterialF::Brick,
             wall_color,
         };
-        let natural = w.render_scene(brick(None), FramingF::FitWork, 64, 48);
-        let navy = w.render_scene(brick(Some(WallColorF::Navy)), FramingF::FitWork, 64, 48);
+        let natural = w
+            .render_scene(brick(None), FramingF::FitWork, 64, 48)
+            .unwrap();
+        let navy = w
+            .render_scene(brick(Some(WallColorF::Navy)), FramingF::FitWork, 64, 48)
+            .unwrap();
         assert_ne!(natural.rgba, navy.rgba);
     }
 
     #[test]
     fn render_scene_sizes_and_clamps() {
         let w = work();
-        let img = w.render_scene(
-            day_concrete(),
-            FramingF::ViewingDistance { meters: 3.0 },
-            160,
-            120,
-        );
+        let img = w
+            .render_scene(
+                day_concrete(),
+                FramingF::ViewingDistance { meters: 3.0 },
+                160,
+                120,
+            )
+            .unwrap();
         assert_eq!(
             (img.width, img.height, img.rgba.len()),
             (160, 120, 160 * 120 * 4)
         );
         assert!((img.view_width_m - 2.0 * 3.0 * 30f32.to_radians().tan()).abs() < 1e-3);
-        let tiny = w.render_scene(day_concrete(), FramingF::FitWork, 0, 99_999);
+        let tiny = w
+            .render_scene(day_concrete(), FramingF::FitWork, 0, 99_999)
+            .unwrap();
         assert_eq!((tiny.width, tiny.height), (1, MAX_IMAGE_SIDE));
     }
 
     #[test]
     fn farther_viewing_shrinks_the_painted_area() {
         let w = work();
-        let bare = SavedWork::new(serialize::encode(&Canvas::new(), 0)).unwrap();
         let painted_px = |meters: f32| {
             let f = FramingF::ViewingDistance { meters };
-            let a = w.render_scene(day_concrete(), f, 200, 150).rgba;
+            let a = w.render_scene(day_concrete(), f, 200, 150).unwrap().rgba;
             // Same view geometry for the empty wall: compare pixel by pixel.
-            let mut layer = PaintLayer::new(w.view(f.into(), 200, 150));
-            bare.stamp(&mut layer, 0..0);
-            let b = scene::compose(&layer, day_concrete().into(), w.bounds);
+            let b = scene::compose(
+                &LiveRaster::default(),
+                w.view(f.into(), 200, 150),
+                day_concrete().into(),
+                w.bounds,
+                0,
+            );
             a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p != q).count()
         };
         let near = painted_px(1.5);
@@ -574,10 +602,14 @@ mod tests {
     fn timelapse_ends_on_the_finished_work_and_starts_bare() {
         let w = work();
         let d = w.info().timelapse_duration_ms;
-        let full = w.render_scene(day_concrete(), FramingF::FitWork, 96, 72);
+        let full = w
+            .render_scene(day_concrete(), FramingF::FitWork, 96, 72)
+            .unwrap();
         let player = w.clone().replay();
-        let frame =
-            |r: &TimelapseReplay, t| r.render_frame(t, day_concrete(), FramingF::FitWork, 96, 72);
+        let frame = |r: &TimelapseReplay, t| {
+            r.render_frame(t, day_concrete(), FramingF::FitWork, 96, 72)
+                .unwrap()
+        };
         // Play forward in steps (incremental path), then compare.
         for t in (0..=d).step_by(37) {
             frame(&player, t);
@@ -602,8 +634,10 @@ mod tests {
         let w = work();
         let d = w.info().timelapse_duration_ms;
         let (a, b) = (w.clone().replay(), w.clone().replay());
-        let at =
-            |r: &TimelapseReplay, t| r.render_frame(t, day_concrete(), FramingF::FitWork, 80, 60);
+        let at = |r: &TimelapseReplay, t| {
+            r.render_frame(t, day_concrete(), FramingF::FitWork, 80, 60)
+                .unwrap()
+        };
         // Interleave two players at different times: each must match a
         // replay that only ever rendered its own sequence.
         let (solo_a, solo_b) = (w.clone().replay(), w.clone().replay());
@@ -625,28 +659,32 @@ mod tests {
             FramingF::ViewingDistance { meters: 2.0 },
             FramingF::ViewingDistance { meters: 8.0 },
         ] {
-            let last = r.render_frame(d, day_concrete(), f, 120, 90);
-            let full = w.render_scene(day_concrete(), f, 120, 90);
+            let last = r.render_frame(d, day_concrete(), f, 120, 90).unwrap();
+            let full = w.render_scene(day_concrete(), f, 120, 90).unwrap();
             assert_eq!(last.rgba, full.rgba, "{f:?}");
             assert_eq!(
                 (last.view_width_m, last.view_height_m),
                 (full.view_width_m, full.view_height_m)
             );
         }
-        let near = r.render_frame(
-            d,
-            day_concrete(),
-            FramingF::ViewingDistance { meters: 2.0 },
-            120,
-            90,
-        );
-        let far = r.render_frame(
-            d,
-            day_concrete(),
-            FramingF::ViewingDistance { meters: 8.0 },
-            120,
-            90,
-        );
+        let near = r
+            .render_frame(
+                d,
+                day_concrete(),
+                FramingF::ViewingDistance { meters: 2.0 },
+                120,
+                90,
+            )
+            .unwrap();
+        let far = r
+            .render_frame(
+                d,
+                day_concrete(),
+                FramingF::ViewingDistance { meters: 8.0 },
+                120,
+                90,
+            )
+            .unwrap();
         assert!(far.view_width_m > near.view_width_m);
     }
 
@@ -659,20 +697,5 @@ mod tests {
         assert_eq!((p.visible_dabs, p.visible_drips), (12, 1));
         let p = w.timelapse_progress(220 + crate::timelapse::MAX_PAUSE_MS + 10);
         assert_eq!(p.active_stroke, Some(1));
-    }
-
-    #[test]
-    fn v2_work_replays_with_synthesized_timing() {
-        let mut c = Canvas::new();
-        c.commit_stroke(Stroke {
-            palette_index: 1,
-            dabs: vec![Dab::circle(Vec2::new(0.0, 0.0), 0.05, 1.0, 0.5); 5],
-            drips: vec![],
-            timing: None,
-        });
-        let w = SavedWork::new(serialize::encode(&c, 0)).unwrap();
-        let i = w.info();
-        assert!(!i.has_recorded_timing);
-        assert_eq!(i.timelapse_duration_ms, 4 * crate::timelapse::SYNTH_DAB_MS);
     }
 }

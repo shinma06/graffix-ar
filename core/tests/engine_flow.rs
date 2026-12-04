@@ -1,435 +1,270 @@
-//! End-to-end exercise of the UniFFI-facing Engine: planes in, wall lock,
-//! spray strokes, modes/caps/shake, undo, and canvas serialization
-//! round-trip — the whole core loop the shell drives, minus the rendering.
-
-use graffix_core::engine::{
-    supported_brush_presets, supported_spray_caps, supported_spray_colors, Engine,
+use graffix_core::{
+    engine::Engine,
+    ffi::*,
+    work::{SavedWork, WallMaterialF},
 };
-use graffix_core::ffi::*;
+use proptest::prelude::*;
 use std::sync::Arc;
-
-fn v3(x: f32, y: f32, z: f32) -> Vec3F {
+fn v(x: f32, y: f32, z: f32) -> Vec3F {
     Vec3F { x, y, z }
 }
-
-fn wall(id: u64, center: Vec3F) -> PlaneObservationF {
-    PlaneObservationF {
-        id,
-        center,
-        normal: v3(0.0, 0.0, -1.0),
-        axis_u: v3(1.0, 0.0, 0.0),
-        half_extent_u: 1.0,
-        half_extent_v: 1.0,
-    }
-}
-
-fn input(ray_dir: Vec3F, spraying: bool) -> FrameInputF {
-    input_dt(ray_dir, spraying, 1.0 / 60.0)
-}
-
-fn input_dt(ray_dir: Vec3F, spraying: bool, dt: f32) -> FrameInputF {
+fn input(spraying: bool, ms: u32) -> FrameInputF {
     FrameInputF {
-        camera_position: v3(0.0, 1.5, 0.0),
-        ray_origin: v3(0.0, 1.5, 0.0),
-        ray_dir,
+        camera_position: v(0., 0., 0.),
+        ray_origin: v(0., 0., 0.),
+        ray_dir: v(0., 0., 1.),
         plane_upserts: vec![],
         plane_removals: vec![],
         lidar_center_depth_m: None,
         tracking: TrackingStateF::Normal,
         spraying,
-        dt_seconds: dt,
+        dt_seconds: ms as f32 / 1000.,
+        pressure_bps: 10000,
+        tilt_mdeg: 0,
+        material: WallMaterialF::Concrete,
+        cap: SprayCapF::NYFat,
+        finish: FinishF::Matte,
+        layer_id: LayerId::BASE,
+        ambient_lux: None,
+        sun_elevation_mdeg: None,
     }
 }
-
-fn forward() -> Vec3F {
-    v3(0.0, 0.0, 1.0)
+fn locked() -> Arc<Engine> {
+    locked_at(0.2)
 }
-
-/// Spawn an engine with one wall `z` meters ahead, aimed and locked.
-fn locked_engine(wall_z: f32) -> Arc<Engine> {
+fn locked_at(distance_m: f32) -> Arc<Engine> {
     let e = Engine::new();
-    let mut f = input(forward(), false);
-    f.plane_upserts.push(wall(42, v3(0.0, 1.5, wall_z)));
-    e.tick(f);
-    assert_eq!(e.lock_aimed(), Some(42));
+    let mut i = input(false, 0);
+    i.plane_upserts.push(PlaneObservationF {
+        id: 1,
+        center: v(0., 0., distance_m),
+        normal: v(0., 0., -1.),
+        axis_u: v(1., 0., 0.),
+        half_extent_u: 1.,
+        half_extent_v: 1.,
+    });
+    assert_eq!(e.tick(i).unwrap().aimed_wall_id, Some(1));
+    assert_eq!(e.lock_aimed(), Some(1));
     e
 }
-
 #[test]
-fn aim_lock_spray_serialize() {
+fn wall_tracking_and_atomic_corrupt_load() {
     let e = Engine::new();
-
-    // Wall appears 2 m ahead.
-    let mut f = input(forward(), false);
-    f.plane_upserts.push(wall(42, v3(0.0, 1.5, 2.0)));
-    let out = e.tick(f);
-    assert_eq!(out.aimed_wall_id, Some(42));
-    assert_eq!(e.wall_count(), 1);
-
-    // Lock the aimed wall.
-    assert_eq!(e.lock_aimed(), Some(42));
-
-    // Hold spray and sweep the nozzle sideways across 5 frames.
-    let mut dab_total = 0;
-    for i in 1..=5 {
-        let out = e.tick(input(v3(i as f32 * 0.1, 0.0, 2.0), true));
-        assert!(out.stroke_active);
-        assert!(out.spray.spraying);
-        dab_total += out.dabs_added;
+    assert_eq!(e.serialize_canvas(), Err(CoreError::NoWallLocked));
+    assert_eq!(e.tick(input(true, 16)).unwrap().dabs_added, 0);
+    let e = locked();
+    e.tick(input(true, 16)).unwrap();
+    let before = e.serialize_canvas().unwrap();
+    let mut unknown = input(true, 16);
+    unknown.layer_id = LayerId::try_from(99).unwrap();
+    assert!(matches!(e.tick(unknown), Err(CoreError::InvalidInput)));
+    assert_eq!(e.serialize_canvas().unwrap(), before);
+    assert!(e.load_canvas(before[..22].to_vec()).is_err());
+    assert_eq!(e.serialize_canvas().unwrap(), before);
+    let mut i = input(true, 16);
+    i.tracking = TrackingStateF::Limited;
+    let o = e.tick(i).unwrap();
+    assert!(!o.stroke_active);
+    assert_eq!((o.dabs_added, o.audio.hiss_bps), (0, 0));
+    let mut i = input(true, 0);
+    i.plane_removals.push(1);
+    assert!(e.tick(i).unwrap().locked_wall_id.is_none());
+}
+#[test]
+fn controlled_passes_produce_calibrated_drips_through_the_engine() {
+    for (speed_mm_s, distance_m, samples, expected) in [
+        (500, 0.2, 5, 0),
+        (150, 0.2, 17, 1),
+        (500, 0.12, 5, 1),
+        (500, 0.4, 5, 0),
+    ] {
+        let e = locked_at(distance_m);
+        e.set_mode(SprayModeF::Real);
+        e.shake_with_impulse(10_000);
+        let step_m = speed_mm_s as f32 * 0.000016;
+        let mut approach = input(false, 0);
+        approach.ray_origin.y = -step_m;
+        e.tick(approach).unwrap();
+        for i in 0..samples {
+            e.shake_with_impulse(8);
+            let mut frame = input(true, 16);
+            frame.ray_origin.y = i as f32 * step_m;
+            assert_eq!(e.tick(frame).unwrap().dabs_added, 1);
+        }
+        let snapshot = e.canvas_snapshot();
+        let drips = snapshot.strokes[0]
+            .marks
+            .iter()
+            .filter(|m| m.kind == MarkKindF::Drip)
+            .count();
+        assert_eq!(drips, expected, "{speed_mm_s} mm/s at {distance_m} m");
     }
-    assert!(dab_total > 0);
-
-    // Release: stroke commits.
-    let out = e.tick(input(forward(), false));
-    assert!(!out.stroke_active);
-    assert!(!out.spray.spraying);
-    let snap = e.canvas_snapshot();
-    assert_eq!(snap.strokes.len(), 1);
-    assert_eq!(snap.dab_count, dab_total);
-    assert!(snap.frame.is_some());
-
-    // Undo removes the stroke; redo brings it back.
-    assert!(e.undo());
-    assert_eq!(e.canvas_snapshot().dab_count, 0);
-    assert!(e.redo());
-    assert_eq!(e.canvas_snapshot().dab_count, dab_total);
-
-    // Serialize -> load into a fresh engine -> identical canvas.
-    let bytes = e.serialize_canvas();
-    let e2 = Engine::new();
-    e2.load_canvas(bytes).unwrap();
-    let snap2 = e2.canvas_snapshot();
-    assert_eq!(snap2.dab_count, dab_total);
-    assert_eq!(snap2.strokes.len(), 1);
 }
-
 #[test]
-fn no_spray_without_lock_and_corrupt_load_fails() {
-    let e = Engine::new();
-    let mut f = input(forward(), true);
-    f.plane_upserts.push(wall(1, v3(0.0, 1.5, 2.0)));
-    // Spraying while only aimed (not locked) paints nothing.
-    let out = e.tick(f);
-    assert_eq!(out.dabs_added, 0);
-    assert!(!out.stroke_active);
-    assert_eq!(e.canvas_snapshot().dab_count, 0);
-
-    // Corrupt bytes are rejected.
-    assert!(e.load_canvas(b"not a canvas".to_vec()).is_err());
-}
-
-#[test]
-fn unlock_stops_stroke_and_lost_wall_unlocks() {
-    let e = Engine::new();
-    let mut f = input(forward(), false);
-    f.plane_upserts.push(wall(9, v3(0.0, 1.5, 2.0)));
-    e.tick(f);
-    e.lock_aimed();
-    e.tick(input(v3(0.2, 0.0, 2.0), true));
-    assert!(e.canvas_snapshot().dab_count > 0);
-
-    // Plane disappears: engine drops the lock and commits the stroke.
-    let mut f = input(forward(), true);
-    f.plane_removals.push(9);
-    let out = e.tick(f);
-    assert_eq!(out.locked_wall_id, None);
-    assert!(!out.stroke_active);
-}
-
-#[test]
-fn real_mode_tilt_produces_elliptical_dabs() {
-    let e = locked_engine(1.0);
+fn pressure_tilt_idle_sensory_and_shake_clock() {
+    let e = locked();
     e.set_mode(SprayModeF::Real);
-    // Fresh can for clean output.
-    for _ in 0..3 {
-        e.shake();
-    }
-
-    // Head-on stamp: a circle (major == minor, no gradient).
-    e.tick(input(forward(), true));
-    e.tick(input(forward(), false));
-    // Tilted stroke: ray leans +x in world space.
-    e.tick(input(v3(0.5, 0.0, 0.866), true));
-    e.tick(input(forward(), false));
-
-    let snap = e.canvas_snapshot();
-    assert_eq!(snap.strokes.len(), 2);
-    let head_on = snap.strokes[0].dabs[0];
-    assert!((head_on.radius_major_m - head_on.radius_minor_m).abs() < 1e-6);
-    let tilted = snap.strokes[1].dabs[0];
-    assert!(
-        tilted.radius_major_m > tilted.radius_minor_m * 1.05,
-        "tilted dab should be elliptical: {:?}",
-        tilted
-    );
-    // Canvas u points world -x; the ray leans +x so the dense (near) side is
-    // world -x = +u in wall-local space.
-    assert!(tilted.gradient_u > 0.5, "gradient {:?}", tilted.gradient_u);
-}
-
-#[test]
-fn caps_change_the_footprint() {
-    let e = locked_engine(1.0);
-    e.set_mode(SprayModeF::Real);
-    for _ in 0..3 {
-        e.shake();
-    }
+    e.shake_with_impulse(10000);
+    let mut i = input(true, 0);
+    i.tilt_mdeg = 45000;
+    let o = e.tick(i.clone()).unwrap();
+    assert_eq!(o.dabs_added, 1);
     assert_eq!(
-        supported_spray_caps(),
-        [
-            SprayCapF::Fat,
-            SprayCapF::Standard,
-            SprayCapF::Skinny,
-            SprayCapF::Needle
-        ]
+        (o.audio.rattle_bps, o.audio.hiss_bps, o.audio.pitch_hz),
+        (10000, 10000, 1800)
     );
-    assert_eq!(supported_brush_presets().len(), 4);
-    assert_eq!(e.cap(), SprayCapF::Standard);
-
-    e.set_cap(SprayCapF::Needle);
-    e.tick(input(forward(), true));
-    e.tick(input(forward(), false));
-    e.set_cap(SprayCapF::Fat);
-    e.tick(input(v3(0.3, 0.0, 1.0), true));
-    e.tick(input(forward(), false));
-
-    let snap = e.canvas_snapshot();
-    let needle = snap.strokes[0].dabs[0];
-    let fat = snap.strokes[1].dabs[0];
-    assert!(
-        fat.radius_minor_m > needle.radius_minor_m * 3.0,
-        "fat cap should dwarf needle: needle={} fat={}",
-        needle.radius_minor_m,
-        fat.radius_minor_m
-    );
-}
-
-#[test]
-fn shake_level_decays_and_low_shake_speckles_real_mode() {
-    // Decay: three shakes fill the can; ~8 s of 0.5 s ticks drop it to ~60%.
-    let e = Engine::new();
-    for _ in 0..3 {
-        e.shake();
-    }
-    assert!(e.shake_level() > 0.95);
-    for _ in 0..8 {
-        e.tick(input_dt(forward(), false, 0.5));
-    }
-    let level = e.shake_level();
-    assert!(level < 0.75 && level > 0.4, "level after decay: {level}");
-    // Decay also flows through the per-frame spray state.
-    let out = e.tick(input(forward(), false));
-    assert!((out.spray.shake_level - e.shake_level()).abs() < 1e-6);
-
-    // Speckle: unshaken dabs are fainter than shaken dabs in Real mode.
-    let e2 = locked_engine(0.5);
-    e2.set_mode(SprayModeF::Real);
-    e2.tick(input(forward(), true));
-    e2.tick(input(forward(), false));
-    let faint = e2.canvas_snapshot().strokes[0].dabs[0].opacity;
-    for _ in 0..3 {
-        e2.shake();
-    }
-    e2.tick(input(v3(0.05, 0.0, 0.5), true));
-    e2.tick(input(forward(), false));
-    let snap = e2.canvas_snapshot();
-    let strong = snap.strokes[1].dabs[0].opacity;
-    assert!(faint < strong * 0.7, "faint={faint} strong={strong}");
-
-    // Casual mode never speckles: same spot, no shakes, preset opacity.
-    let e3 = locked_engine(0.5);
-    e3.tick(input(forward(), true));
-    e3.tick(input(forward(), false));
-    let casual = e3.canvas_snapshot().strokes[0].dabs[0].opacity;
-    assert!((casual - 0.90).abs() < 1e-6); // 太ブラシ preset
-}
-
-#[test]
-fn stationary_spray_drips_in_real_mode_only() {
-    // Close wall (inside the opacity plateau), freshly shaken can, held
-    // still: paint pools and must eventually run.
-    let e = locked_engine(0.3);
-    e.set_mode(SprayModeF::Real);
-    for _ in 0..3 {
-        e.shake();
-    }
-    for _ in 0..80 {
-        e.tick(input(forward(), true));
-    }
-    let snap = e.canvas_snapshot();
-    let drips: usize = snap.strokes.iter().map(|s| s.drips.len()).sum();
-    assert!(drips >= 1, "oversaturated wall should drip");
-    let drip = snap.strokes[0].drips[0];
-    assert!(drip.len_m > 0.0 && drip.width_m > 0.0);
-
-    // Same dwelling in casual mode never saturates: no drips, stable preset.
-    let e2 = locked_engine(0.3);
-    for _ in 0..80 {
-        e2.tick(input(forward(), true));
-    }
-    let snap2 = e2.canvas_snapshot();
-    let drips2: usize = snap2.strokes.iter().map(|s| s.drips.len()).sum();
-    assert_eq!(drips2, 0);
-}
-
-#[test]
-fn saved_work_replays_recorded_stroke_timing() {
-    use graffix_core::work::SavedWork;
-
-    let e = locked_engine(2.0);
-    // Stroke 1: 10 frames of 50 ms sweeping right.
-    for i in 1..=10 {
-        e.tick(input_dt(v3(i as f32 * 0.03, 0.0, 2.0), true, 0.05));
-    }
-    // 3 s idle (60 frames of 50 ms), then stroke 2: 5 frames.
-    for _ in 0..60 {
-        e.tick(input_dt(forward(), false, 0.05));
-    }
-    for i in 1..=5 {
-        e.tick(input_dt(v3(0.0, i as f32 * 0.03, 2.0), true, 0.05));
-    }
-    e.tick(input_dt(forward(), false, 0.05));
-
-    let work = SavedWork::new(e.serialize_canvas()).unwrap();
-    let info = work.info();
-    assert_eq!(info.stroke_count, 2);
-    assert!(info.has_recorded_timing);
-    // Painting took ~450 ms + ~200 ms; the 3 s idle is compressed.
-    assert!(
-        (500..=1_200).contains(&info.timelapse_duration_ms),
-        "duration {}",
-        info.timelapse_duration_ms
-    );
-    let half = work.timelapse_progress(200);
-    assert_eq!(half.active_stroke, Some(0));
-    assert!(half.visible_dabs > 0 && half.visible_dabs < info.dab_count);
-    let done = work.timelapse_progress(info.timelapse_duration_ms);
-    assert_eq!(done.completed_strokes, 2);
-    assert_eq!(done.visible_dabs, info.dab_count);
-
-    // Loading the work and painting more keeps the timeline ordered.
-    let e2 = locked_engine(2.0);
-    e2.load_canvas(e.serialize_canvas()).unwrap();
-    e2.lock_aimed();
-    for i in 1..=3 {
-        e2.tick(input_dt(v3(-(i as f32) * 0.03, 0.0, 2.0), true, 0.05));
-    }
-    e2.tick(input_dt(forward(), false, 0.05));
-    let more = SavedWork::new(e2.serialize_canvas()).unwrap().info();
-    assert_eq!(more.stroke_count, 3);
-    assert!(more.has_recorded_timing);
-    assert!(more.timelapse_duration_ms > info.timelapse_duration_ms);
-}
-
-#[test]
-fn saved_work_exports_timelapse_video_frames() {
-    use graffix_core::export::TimelapseExportRequestF;
-    use graffix_core::work::{FramingF, SavedWork, SceneConfigF, SceneLightingF, WallMaterialF};
-
-    let e = locked_engine(2.0);
-    for i in 1..=20 {
-        e.tick(input_dt(v3(i as f32 * 0.02, 0.0, 2.0), true, 0.05));
-    }
-    e.tick(input_dt(forward(), false, 0.05));
-
-    let work = SavedWork::new(e.serialize_canvas()).unwrap();
-    let request = TimelapseExportRequestF {
-        width: 120,
-        height: 90,
-        fps: 30,
-        speed: 2.0,
-    };
-    let scene = SceneConfigF {
-        lighting: SceneLightingF::Overcast,
-        material: WallMaterialF::Plaster,
-        wall_color: None,
-    };
-    let job = work.clone().timelapse_export(request, scene);
-    let plan = job.plan();
-    assert_eq!(plan, work.timelapse_export_plan(request));
-    assert!(!plan.sped_up);
-    assert_eq!(plan.replay_duration_ms, work.info().timelapse_duration_ms);
-    assert!(plan.replay_frame_count > 2);
     assert_eq!(
-        plan.total_frame_count,
-        plan.replay_frame_count + plan.hold_frame_count
+        (o.audio.frame_id, o.audio.canvas_ms),
+        (o.frame_id, o.canvas_ms)
     );
-
-    let first = job.render_frame(0);
-    assert_eq!((first.width, first.height), (120, 90));
-    for i in 1..plan.total_frame_count - 1 {
-        job.render_frame(i);
-    }
-    let last = job.render_frame(plan.total_frame_count - 1);
-    let finished = work.render_scene(scene, FramingF::FitWork, 120, 90);
-    assert_eq!(last.rgba, finished.rgba);
-    assert_ne!(first.rgba, finished.rgba);
-}
-
-#[test]
-fn spray_color_id_maps_to_the_stored_palette_index() {
-    let e = locked_engine(1.0);
-    assert_eq!(e.color(), SprayColorF::White);
-    assert_eq!(e.preset(), supported_brush_presets()[0]);
-    e.set_color(SprayColorF::Red);
-    assert_eq!(e.color(), SprayColorF::Red);
-    e.tick(input(forward(), true));
-    e.tick(input(forward(), false));
-    let snap = e.canvas_snapshot();
-    let colors = supported_spray_colors();
-    let red = colors
-        .iter()
-        .position(|c| c.id == SprayColorF::Red)
-        .unwrap();
-    assert_eq!(snap.strokes[0].palette_index as usize, red);
-    assert_eq!(red, 3);
-    assert_eq!(snap.strokes[0].color, colors[red].rgba);
-}
-
-#[test]
-fn live_canvas_texture_tracks_spray_and_edits() {
-    let e = locked_engine(2.0);
-    assert!(e.render_live_canvas().is_none(), "no paint yet");
-
-    // Painting shows up while the stroke is still in flight.
-    let mut images = Vec::new();
-    for i in 1..=6 {
-        let out = e.tick(input(v3(i as f32 * 0.05, 0.0, 2.0), true));
-        assert!(out.canvas_dirty);
-        let img = e.render_live_canvas().expect("in-flight paint is drawn");
-        assert_eq!(img.rgba.len(), (img.width * img.height * 4) as usize);
-        assert!((img.width as f32 / img.pixels_per_meter - img.width_m).abs() < 1e-3);
-        assert!((img.height as f32 / img.pixels_per_meter - img.height_m).abs() < 1e-3);
-        images.push(img);
-    }
-    // Rendering marks the canvas clean.
-    let out = e.tick(input(forward(), false));
-    assert!(out.canvas_dirty, "commit bumps the revision");
-    let live = e.render_live_canvas().unwrap();
-    assert!(!e.tick(input(forward(), false)).canvas_dirty);
-    assert!(live.rgba.chunks(4).any(|p| p[3] > 0));
-    assert_eq!(live.rgba[..4], [0, 0, 0, 0], "transparent margin");
-    assert!(live
-        .rgba
-        .chunks(4)
-        .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
-
-    // Undo/redo/load re-render the same pixels as a fresh engine.
-    assert!(e.undo());
-    assert!(e.render_live_canvas().is_none());
-    assert!(e.redo());
-    let redone = e.render_live_canvas().unwrap();
-    assert_eq!(redone.rgba, live.rgba);
-
-    let e2 = Engine::new();
-    e2.load_canvas(e.serialize_canvas()).unwrap();
-    let loaded = e2.render_live_canvas().unwrap();
-    assert_eq!(loaded.rgba, live.rgba);
+    let m = e.canvas_snapshot().strokes[0].marks[0];
+    assert_eq!((m.side_mm, m.up_mm, m.down_mm), (36, 90, 36));
+    let idle = e.tick(input(true, 1)).unwrap();
     assert_eq!(
-        (loaded.min_u, loaded.min_v, loaded.width, loaded.height),
-        (live.min_u, live.min_v, live.width, live.height)
+        (idle.dabs_added, idle.audio.hiss_bps, idle.audio.haptic_bps),
+        (0, 9750, 0)
     );
+    let release = e.tick(input(false, 1)).unwrap();
+    assert_eq!(release.audio.hiss_bps, 9500);
+    assert_eq!(release.spray.shake_level, 0.9999);
+    let o = e.tick(input(false, 100)).unwrap();
+    assert_eq!(o.audio.hiss_bps, 0);
+    for _ in 0..199 {
+        e.tick(input(false, 100)).unwrap();
+    }
+    assert_eq!(e.shake_level(), 0.);
+    i.pressure_bps = 0;
+    assert_eq!(e.tick(i).unwrap().dabs_added, 0);
+}
+#[test]
+fn zero_flow_sample_keeps_its_distance_and_is_distinct_from_an_idle_frame() {
+    let engine = locked();
+    engine.set_mode(SprayModeF::Real);
+    assert!(engine.tick(input(true, 0)).unwrap().audio.hiss_bps > 0);
+    let mut low_pressure = input(true, 16);
+    low_pressure.pressure_bps = 1;
+    let sampled = engine.tick(low_pressure).unwrap();
+    assert_eq!(
+        (
+            sampled.dabs_added,
+            sampled.audio.hiss_bps,
+            sampled.audio.pitch_hz
+        ),
+        (0, 0, 1800)
+    );
+    let idle = engine.tick(input(false, 0)).unwrap();
+    assert_eq!((idle.audio.hiss_bps, idle.audio.pitch_hz), (0, 0));
+}
 
-    e.clear();
-    assert!(e.render_live_canvas().is_none());
+#[test]
+fn missing_sun_uses_lux_and_missing_observations_retain_the_last_light() {
+    let engine = Engine::new();
+    let first = engine.tick(input(false, 0)).unwrap().lighting;
+    assert_eq!(
+        (first.ambient_bps, first.bloom_bps, first.uv_bps),
+        (6750, 5000, 5000)
+    );
+    for lux in (0..=1001).chain([u32::MAX]) {
+        let mut frame = input(false, 0);
+        frame.ambient_lux = Some(lux);
+        let actual = engine.tick(frame).unwrap().lighting;
+        assert_eq!(u32::from(actual.bloom_bps), 10000 - 10 * lux.min(1000));
+        assert_eq!(engine.tick(input(false, 0)).unwrap().lighting, actual);
+    }
+}
+
+#[test]
+fn sparse_drying_clock_and_final_zero() {
+    let e = locked();
+    let a = e.tick(input(true, 0)).unwrap();
+    assert!(!a.patches.is_empty());
+    let b = e.tick(input(false, 99)).unwrap();
+    assert_eq!(a.revision, b.revision);
+    assert!(b.patches.is_empty());
+    let dry = e.tick(input(false, 1)).unwrap();
+    assert!(dry.revision > a.revision);
+    assert_ne!(dry.patches.len(), 0);
+    let orig = e.render_live_canvas().unwrap().unwrap();
+    for _ in 0..45 {
+        e.tick(input(false, 100)).unwrap();
+    }
+    let full = e.full_patches().unwrap();
+    for p in &full.patches {
+        assert!(p
+            .surface_rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| *px == [0, 0, 0, 0]))
+    }
+    assert_eq!(e.render_live_canvas().unwrap().unwrap().rgba, orig.rgba);
+    assert!(e.tick(input(false, 100)).unwrap().patches.is_empty());
+}
+#[test]
+fn layer_capacity_and_timed_wall_replay() {
+    let e = locked();
+    for _ in 1..32 {
+        e.add_layer(RoleF::Tag, FinishF::Chrome).unwrap();
+    }
+    let before = e.full_patches().unwrap();
+    assert_eq!(
+        e.add_layer(RoleF::Tag, FinishF::Gloss),
+        Err(CoreError::CapacityReached)
+    );
+    assert_eq!(e.full_patches().unwrap(), before);
+    e.select_layer(LayerId::BASE).unwrap();
+    let start = e.tick(input(true, 0)).unwrap();
+    let mut i = input(true, 100);
+    i.ray_origin.x = 0.08;
+    let end = e.tick(i).unwrap();
+    assert_eq!(end.dabs_added, 6);
+    let id = WorkId::try_from("piece".to_string()).unwrap();
+    let w = SavedWork::new(e.serialize_canvas().unwrap()).unwrap();
+    let last = w.wall_replay_frame(id.clone(), u32::MAX).unwrap();
+    assert!(last.complete);
+    assert_eq!(last.t_ms, end.canvas_ms);
+    let first = w.wall_replay_frame(id.clone(), start.canvas_ms).unwrap();
+    assert!(!first.complete);
+    assert_ne!(last.patches, first.patches);
+    assert_eq!(last, w.wall_replay_frame(id, end.canvas_ms).unwrap());
+    assert_eq!(e.full_patches().unwrap().revision, end.revision);
+}
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn undo_redo_returns_identical_drawing_and_surfaces(
+        points in prop::collection::vec((-12..12i8, 0..6usize), 1..9)
+    ) {
+        let engine = locked();
+        let mut snapshots = vec![];
+        for (x, finish_index) in points {
+            let finish = FinishF::ALL[finish_index];
+            let mut frame = input(true, 0);
+            frame.layer_id = engine.add_layer(RoleF::Tag, finish).unwrap();
+            frame.ray_origin.x = f32::from(x) * 0.01;
+            frame.finish = finish;
+            engine.tick(frame).unwrap();
+            engine.tick(input(false, 0)).unwrap();
+            snapshots.push(engine.serialize_canvas().unwrap());
+        }
+        let original = engine.full_patches().unwrap();
+        let end = engine.serialize_canvas().unwrap();
+        for bytes in snapshots.iter().rev() {
+            prop_assert_eq!(engine.serialize_canvas().unwrap(), bytes.clone());
+            prop_assert!(engine.undo().unwrap());
+            prop_assert!(engine.undo().unwrap());
+        }
+        for bytes in snapshots {
+            prop_assert!(engine.redo().unwrap());
+            prop_assert!(engine.redo().unwrap());
+            prop_assert_eq!(engine.serialize_canvas().unwrap(), bytes);
+        }
+        let mut restored = engine.full_patches().unwrap();
+        for patch in &mut restored.patches {
+            patch.revision = original.revision;
+        }
+        prop_assert_eq!(restored.patches, original.patches);
+        prop_assert_eq!(end, engine.serialize_canvas().unwrap());
+    }
 }

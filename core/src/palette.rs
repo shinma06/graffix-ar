@@ -1,23 +1,117 @@
-//! Fixed spray palette. Colors are stored per-stroke as a palette index so
-//! serialized works stay small and the palette can evolve.
+//! Fixed tool palette. The wire format stores resolved straight sRGB colors.
 
 use crate::ffi::{ColorF, SprayColorF, SprayColorValueF};
 
-/// Graffiti spray palette. A stroke's stored `palette_index` is the position
-/// in this table, so entries may only be appended, never reordered.
+/// Installed drawings reference these palette positions. Retain their order for import.
 pub const PALETTE: &[(SprayColorF, ColorF)] = &[
-    (SprayColorF::White, ColorF { r: 245, g: 245, b: 245, a: 255 }),
-    (SprayColorF::Black, ColorF { r: 20, g: 20, b: 22, a: 255 }),
-    (SprayColorF::Silver, ColorF { r: 176, g: 180, b: 186, a: 255 }),
-    (SprayColorF::Red, ColorF { r: 226, g: 35, b: 26, a: 255 }),
-    (SprayColorF::Orange, ColorF { r: 245, g: 130, b: 32, a: 255 }),
-    (SprayColorF::Yellow, ColorF { r: 250, g: 220, b: 40, a: 255 }),
-    (SprayColorF::Green, ColorF { r: 40, g: 170, b: 80, a: 255 }),
-    (SprayColorF::Teal, ColorF { r: 0, g: 160, b: 160, a: 255 }),
-    (SprayColorF::Blue, ColorF { r: 30, g: 90, b: 220, a: 255 }),
-    (SprayColorF::Purple, ColorF { r: 130, g: 60, b: 200, a: 255 }),
-    (SprayColorF::Pink, ColorF { r: 240, g: 110, b: 170, a: 255 }),
-    (SprayColorF::Brown, ColorF { r: 130, g: 85, b: 50, a: 255 }),
+    (
+        SprayColorF::White,
+        ColorF {
+            r: 245,
+            g: 245,
+            b: 245,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Black,
+        ColorF {
+            r: 20,
+            g: 20,
+            b: 22,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Silver,
+        ColorF {
+            r: 176,
+            g: 180,
+            b: 186,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Red,
+        ColorF {
+            r: 226,
+            g: 35,
+            b: 26,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Orange,
+        ColorF {
+            r: 245,
+            g: 130,
+            b: 32,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Yellow,
+        ColorF {
+            r: 250,
+            g: 220,
+            b: 40,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Green,
+        ColorF {
+            r: 40,
+            g: 170,
+            b: 80,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Teal,
+        ColorF {
+            r: 0,
+            g: 160,
+            b: 160,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Blue,
+        ColorF {
+            r: 30,
+            g: 90,
+            b: 220,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Purple,
+        ColorF {
+            r: 130,
+            g: 60,
+            b: 200,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Pink,
+        ColorF {
+            r: 240,
+            g: 110,
+            b: 170,
+            a: 255,
+        },
+    ),
+    (
+        SprayColorF::Brown,
+        ColorF {
+            r: 130,
+            g: 85,
+            b: 50,
+            a: 255,
+        },
+    ),
 ];
 
 pub fn color(index: u8) -> ColorF {
@@ -37,6 +131,7 @@ pub fn index_of(id: SprayColorF) -> u8 {
 
 /// Spray color of a stored palette index (out of range = the first color,
 /// matching `color`).
+#[cfg(test)]
 pub fn id_of(index: u8) -> SprayColorF {
     PALETTE
         .get(index as usize)

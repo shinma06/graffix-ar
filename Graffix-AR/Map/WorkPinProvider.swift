@@ -8,37 +8,19 @@ protocol WorkPinProvider: Sendable {
     func workPins(near center: GeoPointF?) async -> [MapSpotF]
 }
 
-/// 同梱の作品ピンを表示する供給元。
-/// 返すピンはすべてサンプル（作者リンクも example.com のプレースホルダ）。
-struct MockWorkPinProvider: WorkPinProvider {
-    func workPins(near center: GeoPointF?) async -> [MapSpotF] {
-        MockWorkPinProvider.samplePins
-    }
+/// Street と同じローカルカタログを既存の地図へ渡す。
+struct CatalogWorkPinProvider: WorkPinProvider {
+    private let repository = StreetRepository(store: LocalStreetStore())
 
-    static let samplePins: [MapSpotF] = [
-        MapSpotF(
-            id: "sample-work-01",
-            kind: .workOther,
-            position: GeoPointF(lat: 35.6602, lon: 139.7022),
-            title: "サンプル作品「FLOW」",
-            subtitle: "サンプル作者 @sample_tokyo_writer",
-            authorUrl: "https://example.com/sample_tokyo_writer"
-        ),
-        MapSpotF(
-            id: "sample-work-02",
-            kind: .workOther,
-            position: GeoPointF(lat: 35.6563, lon: 139.6998),
-            title: "サンプル作品「夜霧」",
-            subtitle: "サンプル作者 @midnight_can",
-            authorUrl: "https://example.com/midnight_can"
-        ),
-        MapSpotF(
-            id: "sample-work-03",
-            kind: .workOther,
-            position: GeoPointF(lat: 35.6591, lon: 139.7051),
-            title: "サンプル作品「BUFF ME NOT」",
-            subtitle: "サンプル作者 @wallrunner",
-            authorUrl: "https://example.com/wallrunner"
-        ),
-    ]
+    func workPins(near center: GeoPointF?) async -> [MapSpotF] {
+        let spots = (try? repository.spots(filter: [.liveDrop, .nightNeon], center: center)) ?? []
+        return spots.map { spot in
+            let profile = try? repository.profile(id: spot.creatorId)
+            return MapSpotF(
+                id: spot.id, kind: .workOther, position: spot.position, title: spot.title,
+                subtitle: spot.practiceOnly ? "ショーケース・練習用の壁" : nil,
+                authorLink: profile?.verifiedLinks.first
+            )
+        }
+    }
 }

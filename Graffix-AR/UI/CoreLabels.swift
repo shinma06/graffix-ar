@@ -18,8 +18,9 @@ extension SprayCapF {
     /// ノズル（リアル）の表示名。
     var label: String {
         switch self {
-        case .fat: "ファット"
-        case .standard: "スタンダード"
+        case .nyFat: "NY Fat"
+        case .astroFat: "Astro Fat"
+        case .calligraphy: "カリグラフィー"
         case .skinny: "スキニー"
         case .needle: "ニードル"
         }
@@ -50,7 +51,6 @@ extension SceneLightingF {
     var label: String {
         switch self {
         case .day: "昼（晴れ）"
-        case .overcast: "昼（曇り）"
         case .dusk: "夕方"
         case .night: "夜（街灯）"
         }
@@ -61,9 +61,8 @@ extension WallMaterialF {
     var label: String {
         switch self {
         case .concrete: "コンクリート"
-        case .shutter: "シャッター"
+        case .metalShutter: "シャッター"
         case .brick: "レンガ"
-        case .plaster: "モルタル（白壁）"
         }
     }
 }

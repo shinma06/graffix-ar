@@ -1,525 +1,810 @@
-//! `Engine`: the UniFFI-facing facade the Swift shell drives once per frame.
-
-use std::sync::{Arc, Mutex};
-
-use crate::canvas::{dab_f, drip_f, Canvas, Stroke, StrokeTiming};
+//! Serial engine boundary for real and virtual walls.
+use crate::canvas::{local_frame, Drawing, MAX_LAYERS, MAX_MARKS, MAX_STROKES};
 use crate::distance::{DistanceFilter, Tracking};
-use crate::ffi::{
-    BrushPresetF, CanvasFrameF, CanvasSnapshotF, CoreError, FrameInputF, FrameOutputF,
-    LiveCanvasImageF, SprayCapF, SprayColorF, SprayColorValueF, SprayModeF, SprayStateF,
-    TrackingStateF, Vec2F,
-};
-use crate::live::LiveRaster;
-use crate::math::{PlaneFrame, Ray, Vec2, Vec3};
-use crate::palette;
-use crate::serialize;
-use crate::spray::{
-    self, spawn_drip, DensityField, Rng, SprayContext, SprayMode, StrokePainter, CAPS, PRESETS,
-};
+use crate::ffi::*;
+use crate::live::{LiveRaster, Update};
+use crate::math::{v3, PlaneFrame, Ray, Vec2, Vec3};
+use crate::spray::{self, Batch, Cells, Nozzle, Painter};
 use crate::wall::WallRegistry;
+use crate::{palette, scene, serialize};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Shake level added by one `shake()` call (~3 shakes to a full can).
-const SHAKE_PER_GESTURE: f32 = 0.34;
-/// Shake decay time constant, seconds — a shaken can stays mixed ~20 s.
-const SHAKE_DECAY_TAU_S: f32 = 8.0;
-/// Longest honored frame delta (hitch protection).
-const MAX_DT_S: f32 = 0.5;
-
-impl From<SprayModeF> for SprayMode {
-    fn from(m: SprayModeF) -> Self {
-        match m {
-            SprayModeF::Casual => SprayMode::Casual,
-            SprayModeF::Real => SprayMode::Real,
-        }
-    }
-}
-
-impl From<SprayMode> for SprayModeF {
-    fn from(m: SprayMode) -> Self {
-        match m {
-            SprayMode::Casual => SprayModeF::Casual,
-            SprayMode::Real => SprayModeF::Real,
-        }
-    }
-}
-
-/// Supported casual-mode brush presets, in core table order.
 #[uniffi::export]
 pub fn supported_brush_presets() -> Vec<BrushPresetF> {
-    PRESETS.iter().map(|p| p.id).collect()
+    vec![
+        BrushPresetF::Broad,
+        BrushPresetF::FinePen,
+        BrushPresetF::Marker,
+        BrushPresetF::Soft,
+    ]
 }
-
-/// Supported real-mode spray caps, widest first.
 #[uniffi::export]
 pub fn supported_spray_caps() -> Vec<SprayCapF> {
-    CAPS.iter().map(|c| c.id).collect()
+    SprayCapF::ALL.to_vec()
 }
-
-/// Supported spray colors and their paint colors, in palette order.
 #[uniffi::export]
 pub fn supported_spray_colors() -> Vec<SprayColorValueF> {
     palette::values()
 }
 
-struct EngineState {
-    registry: WallRegistry,
-    distance: DistanceFilter,
-    canvas: Canvas,
-    mode: SprayMode,
-    cap: SprayCapF,
-    preset: BrushPresetF,
-    /// Can-shake level 0..1, decaying per tick. Real mode only.
-    shake_level: f32,
-    /// Oversaturation tracking that spawns drips (real mode only).
-    density: DensityField,
-    /// Jitter source for drip geometry.
-    rng: Rng,
-    /// Per-stroke seed counter for speckle noise.
-    stroke_seed: u64,
-    aimed: Option<u64>,
-    locked: Option<u64>,
-    /// Stroke being painted right now (spray button held).
-    painter: Option<StrokePainter>,
-    active_stroke: Option<Stroke>,
-    color_index: u8,
-    /// Camera position from the last tick (used to orient the canvas frame).
-    last_camera: Vec3,
-    /// Canvas revision at the last `canvas_snapshot` call.
-    seen_revision: u64,
-    /// Canvas time, ms: accumulated (clamped) frame time. Stamps every
-    /// mark so a saved work can be replayed as a timelapse.
-    clock_ms: f64,
-    /// Live wall texture, updated by `render_live_canvas`.
-    live: LiveRaster,
+#[derive(Clone)]
+enum Edit {
+    RemoveStroke,
+    RestoreStroke(Arc<StrokeF>),
+    Layout(Drawing, Option<LayerId>),
 }
-
-impl EngineState {
-    fn clock_u32(&self) -> u32 {
-        self.clock_ms.clamp(0.0, u32::MAX as f64) as u32
-    }
-}
-
-impl EngineState {
-    fn end_stroke(&mut self) {
-        self.painter = None;
-        if let Some(stroke) = self.active_stroke.take() {
-            self.canvas.commit_stroke(stroke);
+impl Edit {
+    fn apply(&self, d: &mut Drawing, selected: &mut Option<LayerId>) -> Self {
+        match self {
+            Self::RemoveStroke => Self::RestoreStroke(d.strokes.pop().expect("undo paint entry")),
+            Self::RestoreStroke(stroke) => {
+                d.strokes.push(stroke.clone());
+                Self::RemoveStroke
+            }
+            Self::Layout(saved, id) => {
+                let now = d.canvas_ms;
+                let old = std::mem::replace(d, saved.clone());
+                d.canvas_ms = now;
+                Self::Layout(old, std::mem::replace(selected, *id))
+            }
         }
     }
 }
-
+struct EngineState {
+    registry: WallRegistry,
+    distance: DistanceFilter,
+    aimed: Option<u64>,
+    locked: Option<u64>,
+    frame: Option<PlaneFrame>,
+    last_camera: Vec3,
+    doc: Drawing,
+    live: LiveRaster,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    selected: Option<LayerId>,
+    pending: Vec<crate::live::Region>,
+    painter: Option<Painter>,
+    last_uv: Option<Vec2>,
+    cells: Cells,
+    marks: usize,
+    seen: u64,
+    cap: SprayCapF,
+    preset: BrushPresetF,
+    mode: SprayModeF,
+    color: SprayColorF,
+    shake: u16,
+    impulse: u16,
+    carry: u32,
+    fraction_ms: f64,
+    hiss: u16,
+    lux: Option<u32>,
+    sun: Option<i32>,
+    frame_id: u64,
+}
+impl EngineState {
+    fn local_frame(&self) -> CanvasFrameF {
+        self.frame.unwrap_or_else(local_frame).into()
+    }
+    fn stop(&mut self) {
+        self.painter = None;
+        self.last_uv = None
+    }
+    fn interrupt(&mut self) {
+        self.stop();
+        self.hiss = 0;
+        self.impulse = 0;
+    }
+    fn memory_with(&self, candidate: Option<&Drawing>) -> usize {
+        // Layout history shares stroke allocations. Count each shared array exactly once.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut total = 0;
+        let mut add = |s: &Arc<StrokeF>| {
+            if seen.insert(Arc::as_ptr(s)) {
+                total += 128 + s.marks.capacity() * size_of::<MarkF>()
+            }
+        };
+        let mut overhead = 0;
+        for d in std::iter::once(&self.doc).chain(candidate).chain(
+            self.undo.iter().chain(&self.redo).filter_map(|e| {
+                if let Edit::Layout(d, _) = e {
+                    Some(d)
+                } else {
+                    None
+                }
+            }),
+        ) {
+            overhead += d.layers.capacity() * size_of::<LayerF>()
+                + d.strokes.capacity() * size_of::<Arc<StrokeF>>()
+                + d.title.capacity();
+            d.strokes.iter().for_each(&mut add);
+        }
+        for e in self.undo.iter().chain(&self.redo) {
+            if let Edit::RestoreStroke(s) = e {
+                add(s)
+            }
+        }
+        overhead
+            + total
+            + (self.undo.capacity() + self.redo.capacity()) * size_of::<Edit>()
+            + self.cells.len() * 80
+            + self.pending.capacity() * size_of::<crate::live::Region>()
+    }
+    fn memory(&self) -> usize {
+        self.memory_with(None)
+    }
+    fn replace(
+        &mut self,
+        d: Drawing,
+        selected: Option<LayerId>,
+        mode: Update,
+    ) -> Result<(), CoreError> {
+        let memory = self.memory_with(Some(&d))
+            + d.strokes.len() * size_of::<crate::timelapse::Event>()
+            + size_of::<Edit>() * 2;
+        let cells = if matches!(mode, Update::Rebuild) {
+            let remaining = crate::live::CPU_LIMIT
+                .checked_sub(memory + self.live.storage())
+                .ok_or(CoreError::CapacityReached)?;
+            Some(spray::restore_cells(&d, remaining / 80)?)
+        } else {
+            None
+        };
+        let memory = memory + cells.as_ref().map_or(0, |c| c.len() * 80);
+        let old_revision = self.live.revision;
+        let patches = self.live.update_regions(&d, mode, memory)?;
+        if let Some(cells) = cells {
+            self.cells = cells
+        }
+        self.marks = d.mark_count();
+        self.doc = d;
+        self.selected = selected;
+        if old_revision != self.live.revision {
+            self.pending = patches
+        }
+        self.stop();
+        Ok(())
+    }
+    fn edit(
+        &mut self,
+        apply: impl FnOnce(&mut Drawing, &mut Option<LayerId>) -> Result<(), CoreError>,
+        mode: Update,
+    ) -> Result<(), CoreError> {
+        if self.locked.is_none() {
+            return Err(CoreError::NoWallLocked);
+        }
+        let mut d = self.doc.clone();
+        let mut selected = self.selected;
+        apply(&mut d, &mut selected)?;
+        let old = Edit::Layout(self.doc.clone(), self.selected);
+        self.replace(d, selected, mode)?;
+        self.undo.push(old);
+        self.redo.clear();
+        Ok(())
+    }
+    fn history(&mut self, forward: bool) -> Result<bool, CoreError> {
+        let source = if forward { &self.redo } else { &self.undo };
+        let Some(edit) = source.last() else {
+            return Ok(false);
+        };
+        let mut candidate = self.doc.clone();
+        let mut selected = self.selected;
+        let inverse = edit.apply(&mut candidate, &mut selected);
+        let layout_only = self.doc.strokes.len() == candidate.strokes.len()
+            && self
+                .doc
+                .strokes
+                .iter()
+                .zip(&candidate.strokes)
+                .all(|(a, b)| Arc::ptr_eq(a, b));
+        self.replace(
+            candidate,
+            selected,
+            if layout_only {
+                Update::Layout
+            } else {
+                Update::Rebuild
+            },
+        )?;
+        if forward {
+            self.redo.pop();
+            self.undo.push(inverse)
+        } else {
+            self.undo.pop();
+            self.redo.push(inverse)
+        }
+        Ok(true)
+    }
+    fn id_in_history(&self, id: LayerId) -> bool {
+        self.undo.iter().chain(&self.redo).any(|e| match e {
+            Edit::Layout(d, _) => d.layers.iter().any(|l| l.id == id),
+            Edit::RestoreStroke(s) => s.layer_id == id,
+            Edit::RemoveStroke => false,
+        })
+    }
+    fn lock(&mut self, id: u64) -> Option<u64> {
+        let wall = self.registry.get(id)?;
+        let frame = PlaneFrame::facing(wall.plane(), self.last_camera, Vec3::UP);
+        if self.locked != Some(id) {
+            self.frame = Some(frame);
+            self.interrupt();
+            self.distance.reset();
+        }
+        self.locked = Some(id);
+        Some(id)
+    }
+}
 #[derive(uniffi::Object)]
 pub struct Engine {
     state: Mutex<EngineState>,
 }
-
+impl Engine {
+    fn state(&self) -> MutexGuard<'_, EngineState> {
+        self.state.lock().unwrap()
+    }
+}
 #[uniffi::export]
 impl Engine {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
+        let created_at_ms = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_millis() as u64;
         Arc::new(Self {
             state: Mutex::new(EngineState {
                 registry: WallRegistry::new(),
                 distance: DistanceFilter::default(),
-                canvas: Canvas::new(),
-                mode: SprayMode::Casual,
-                cap: SprayCapF::Standard,
-                preset: PRESETS[0].id,
-                shake_level: 0.0,
-                density: DensityField::default(),
-                rng: Rng::new(0x9E37_79B1),
-                stroke_seed: 0,
                 aimed: None,
                 locked: None,
-                painter: None,
-                active_stroke: None,
-                color_index: 0,
+                frame: None,
                 last_camera: Vec3::ZERO,
-                seen_revision: 0,
-                clock_ms: 0.0,
-                live: LiveRaster::new(),
+                doc: Drawing {
+                    layers: vec![Drawing::base_layer()],
+                    created_at_ms,
+                    ..Drawing::default()
+                },
+                live: LiveRaster::with_layers(vec![Drawing::base_layer()]),
+                undo: vec![],
+                redo: vec![],
+                selected: Some(LayerId::BASE),
+                pending: vec![],
+                painter: None,
+                last_uv: None,
+                cells: Cells::new(),
+                marks: 0,
+                seen: 0,
+                cap: SprayCapF::NYFat,
+                preset: BrushPresetF::Broad,
+                mode: SprayModeF::Casual,
+                color: SprayColorF::White,
+                shake: 0,
+                impulse: 0,
+                carry: 0,
+                fraction_ms: 0.,
+                hiss: 0,
+                lux: None,
+                sun: None,
+                frame_id: 0,
             }),
         })
     }
-
-    /// One frame of input in, one frame of decisions out. The shell calls this
-    /// from its AR frame callback.
-    pub fn tick(&self, input: FrameInputF) -> FrameOutputF {
-        let mut guard = self.state.lock().unwrap();
-        let s = &mut *guard;
-        s.last_camera = crate::math::v3(input.camera_position);
-
-        let dt = if input.dt_seconds.is_finite() && input.dt_seconds > 0.0 {
-            input.dt_seconds.min(MAX_DT_S)
-        } else {
-            1.0 / 60.0
+    pub fn tick(&self, input: FrameInputF) -> Result<FrameOutputF, CoreError> {
+        self.state().tick(input)
+    }
+    pub fn lock_aimed(&self) -> Option<u64> {
+        let mut s = self.state();
+        let id = s.aimed?;
+        s.lock(id)
+    }
+    pub fn lock_wall(&self, id: u64) -> Option<u64> {
+        self.state().lock(id)
+    }
+    pub fn unlock(&self) {
+        let mut s = self.state();
+        s.interrupt();
+        s.locked = None;
+        s.distance.reset()
+    }
+    pub fn stop_sensory(&self) {
+        self.state().interrupt()
+    }
+    pub fn set_mode(&self, mode: SprayModeF) {
+        let mut s = self.state();
+        s.stop();
+        s.mode = mode
+    }
+    pub fn mode(&self) -> SprayModeF {
+        self.state().mode
+    }
+    pub fn set_color(&self, color: SprayColorF) {
+        let mut s = self.state();
+        s.stop();
+        s.color = color
+    }
+    pub fn color(&self) -> SprayColorF {
+        self.state().color
+    }
+    pub fn set_preset(&self, preset: BrushPresetF) {
+        let mut s = self.state();
+        s.stop();
+        s.preset = preset;
+        s.cap = match preset {
+            BrushPresetF::Broad => SprayCapF::NYFat,
+            BrushPresetF::FinePen => SprayCapF::Needle,
+            BrushPresetF::Marker => SprayCapF::Calligraphy,
+            BrushPresetF::Soft => SprayCapF::AstroFat,
         };
-        s.clock_ms += dt as f64 * 1000.0;
-        // The can un-mixes over time; decay is frame-rate independent.
-        s.shake_level *= (-dt / SHAKE_DECAY_TAU_S).exp();
-        if s.shake_level < 0.001 {
-            s.shake_level = 0.0;
+    }
+    pub fn preset(&self) -> BrushPresetF {
+        self.state().preset
+    }
+    pub fn set_cap(&self, cap: SprayCapF) {
+        let mut s = self.state();
+        s.stop();
+        s.cap = cap
+    }
+    pub fn cap(&self) -> SprayCapF {
+        self.state().cap
+    }
+    pub fn shake(&self) {
+        self.shake_with_impulse(3400)
+    }
+    pub fn shake_with_impulse(&self, impulse_bps: u16) {
+        let mut s = self.state();
+        s.impulse = s.impulse.saturating_add(impulse_bps).min(10000)
+    }
+    pub fn shake_level(&self) -> f32 {
+        f32::from(self.state().shake) / 10000.
+    }
+    pub fn undo(&self) -> Result<bool, CoreError> {
+        self.state().history(false)
+    }
+    pub fn redo(&self) -> Result<bool, CoreError> {
+        self.state().history(true)
+    }
+    pub fn clear(&self) -> Result<(), CoreError> {
+        let mut s = self.state();
+        if s.doc.strokes.is_empty() {
+            return Ok(());
         }
-
-        for obs in &input.plane_upserts {
-            s.registry.upsert(obs);
+        s.edit(
+            |d, _| {
+                d.strokes.clear();
+                Ok(())
+            },
+            Update::Rebuild,
+        )
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.state().undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.state().redo.is_empty()
+    }
+    pub fn wall_count(&self) -> u32 {
+        self.state().registry.len() as u32
+    }
+    pub fn layers(&self) -> Vec<LayerF> {
+        self.state().doc.layers.clone()
+    }
+    pub fn add_layer(&self, role: RoleF, finish: FinishF) -> Result<LayerId, CoreError> {
+        let mut s = self.state();
+        if s.doc.layers.len() >= MAX_LAYERS {
+            return Err(CoreError::CapacityReached);
         }
-        for id in &input.plane_removals {
-            s.registry.remove(*id);
-            if s.aimed == Some(*id) {
-                s.aimed = None;
+        let id = (1..=255)
+            .filter_map(|v| LayerId::try_from(v).ok())
+            .find(|&id| s.doc.layer(id).is_err() && !s.id_in_history(id))
+            .ok_or(CoreError::CapacityReached)?;
+        s.edit(
+            |d, selected| {
+                d.layers.push(LayerF {
+                    id,
+                    role,
+                    finish,
+                    visible: true,
+                });
+                *selected = Some(id);
+                Ok(())
+            },
+            Update::Layout,
+        )?;
+        Ok(id)
+    }
+    pub fn select_layer(&self, id: LayerId) -> Result<(), CoreError> {
+        let mut s = self.state();
+        s.doc.layer(id)?;
+        s.stop();
+        s.selected = Some(id);
+        Ok(())
+    }
+    pub fn remove_layer(&self, id: LayerId) -> Result<(), CoreError> {
+        self.state().edit(
+            |d, selected| {
+                d.layer(id)?;
+                d.layers.retain(|l| l.id != id);
+                d.strokes.retain(|s| s.layer_id != id);
+                if *selected == Some(id) {
+                    *selected = d.layers.last().map(|l| l.id)
+                }
+                Ok(())
+            },
+            Update::Rebuild,
+        )
+    }
+    pub fn move_layer(&self, id: LayerId, index: u8) -> Result<(), CoreError> {
+        self.state().edit(
+            |d, _| {
+                let i = d
+                    .layers
+                    .iter()
+                    .position(|l| l.id == id)
+                    .ok_or(CoreError::InvalidInput)?;
+                if index as usize >= d.layers.len() {
+                    return Err(CoreError::InvalidInput);
+                }
+                let l = d.layers.remove(i);
+                d.layers.insert(index as usize, l);
+                Ok(())
+            },
+            Update::Layout,
+        )
+    }
+    pub fn set_layer_visible(&self, id: LayerId, visible: bool) -> Result<(), CoreError> {
+        self.state().edit(
+            |d, _| {
+                d.layers
+                    .iter_mut()
+                    .find(|l| l.id == id)
+                    .ok_or(CoreError::InvalidInput)?
+                    .visible = visible;
+                Ok(())
+            },
+            Update::Layout,
+        )
+    }
+    pub fn full_patches(&self) -> Result<CanvasSurfaceF, CoreError> {
+        let s = self.state();
+        s.live.snapshot(s.local_frame(), s.memory())
+    }
+    pub fn render_live_canvas(&self) -> Result<Option<LiveCanvasImageF>, CoreError> {
+        let mut s = self.state();
+        let image = s.live.image(s.local_frame(), s.memory())?;
+        s.seen = s.live.revision;
+        Ok(image)
+    }
+    pub fn canvas_snapshot(&self) -> CanvasSnapshotF {
+        let s = self.state();
+        CanvasSnapshotF {
+            frame: s.frame.map(Into::into),
+            strokes: s.doc.strokes.iter().map(|s| s.as_ref().clone()).collect(),
+            dab_count: s
+                .doc
+                .strokes
+                .iter()
+                .flat_map(|s| &s.marks)
+                .filter(|m| m.kind == MarkKindF::Dab)
+                .count() as u32,
+        }
+    }
+    pub fn set_title(&self, title: String) -> Result<(), CoreError> {
+        if !serialize::valid_title(&title) {
+            return Err(CoreError::InvalidInput);
+        }
+        self.state().doc.title = title;
+        Ok(())
+    }
+    pub fn serialize_canvas(&self) -> Result<Vec<u8>, CoreError> {
+        let s = self.state();
+        if s.locked.is_none() {
+            return Err(CoreError::NoWallLocked);
+        }
+        serialize::encode(&s.doc)
+    }
+    pub fn load_canvas(&self, bytes: Vec<u8>) -> Result<(), CoreError> {
+        let doc = serialize::decode(&bytes)?;
+        let selected = doc.layers.first().map(|l| l.id);
+        let mut s = self.state();
+        s.replace(doc, selected, Update::Rebuild)?;
+        s.undo.clear();
+        s.redo.clear();
+        s.fraction_ms = 0.;
+        s.carry = 0;
+        s.interrupt();
+        Ok(())
+    }
+}
+impl EngineState {
+    fn tick(&mut self, input: FrameInputF) -> Result<FrameOutputF, CoreError> {
+        let id = self.frame_id.checked_add(1).ok_or(CoreError::Conflict)?;
+        let camera = v3(input.camera_position);
+        let origin = v3(input.ray_origin);
+        let direction = v3(input.ray_dir);
+        if !input.dt_seconds.is_finite()
+            || input.dt_seconds < 0.
+            || !camera.is_finite()
+            || !origin.is_finite()
+            || !direction.is_finite()
+            || input.plane_upserts.iter().any(|o| {
+                !v3(o.center).is_finite()
+                    || !v3(o.normal).is_finite()
+                    || !v3(o.axis_u).is_finite()
+                    || !o.half_extent_u.is_finite()
+                    || !o.half_extent_v.is_finite()
+            })
+            || input
+                .lidar_center_depth_m
+                .is_some_and(|d| !d.is_finite() || d < 0.)
+        {
+            self.interrupt();
+            return Err(CoreError::InvalidInput);
+        }
+        if input.spraying && self.locked.is_some() && !self.doc.layers.is_empty() {
+            self.doc.layer(input.layer_id)?;
+        }
+        for o in &input.plane_upserts {
+            self.registry.upsert(o)
+        }
+        for &r in &input.plane_removals {
+            self.registry.remove(r);
+            if self.locked == Some(r) {
+                self.locked = None;
+                self.interrupt();
+                self.distance.reset()
             }
-            if s.locked == Some(*id) {
-                s.end_stroke();
-                s.locked = None;
-                s.distance.reset();
-            }
         }
-
         let ray = Ray {
-            origin: crate::math::v3(input.ray_origin),
-            dir: crate::math::v3(input.ray_dir).normalized(),
+            origin,
+            dir: direction.normalized(),
         };
-
-        // Aim: which wall is under the nozzle right now.
-        let aim = s.registry.aim(ray);
-        s.aimed = aim.map(|h| h.wall_id);
-
-        // Geometric distance: ray-plane t for the locked wall (unbounded hit)
-        // or, when unlocked, the aimed wall, so the UI can show aim distance.
-        let hit = match s.locked {
-            Some(id) => s.registry.hit_wall(id, ray),
+        let aim = self.registry.aim(ray);
+        self.aimed = aim.map(|h| h.wall_id);
+        let hit = match self.locked {
+            Some(id) => self.registry.hit_wall(id, ray),
             None => aim,
         };
-        let geometric = hit.map(|h| h.t);
-
         let tracking = match input.tracking {
             TrackingStateF::Normal => Tracking::Normal,
             TrackingStateF::Limited => Tracking::Limited,
             TrackingStateF::NotAvailable => Tracking::NotAvailable,
         };
-        let est = s
+        let estimate = self
             .distance
-            .update(geometric, input.lidar_center_depth_m, tracking);
-        let spray_distance = est.distance.or(geometric);
-
-        // Spray edges: stroke begins when `spraying` rises while locked on a
-        // wall and ends when it falls or the wall disappears.
-        let mut dabs_added = 0u32;
-        let mut spray_uv = None;
-        let mut canvas_changed = false;
-        if input.spraying && s.locked.is_some() {
-            if let (Some(hit), Some(frame)) = (hit, s.canvas.frame()) {
-                let uv = frame.to_local(ray.at(hit.t));
-                spray_uv = Some(Vec2F::from(uv));
-                if s.painter.is_none() {
-                    // Mode, cap and preset are snapshot per stroke so a swap
-                    // mid-stroke never changes the stroke retroactively.
-                    s.stroke_seed += 1;
-                    s.painter = Some(StrokePainter::new(
-                        s.mode,
-                        spray::cap(s.cap),
-                        spray::preset(s.preset),
-                        s.stroke_seed,
-                    ));
-                    s.active_stroke = Some(Stroke {
-                        palette_index: s.color_index,
-                        dabs: Vec::new(),
-                        drips: Vec::new(),
-                        timing: Some(StrokeTiming {
-                            start_ms: s.clock_u32(),
-                            ..Default::default()
-                        }),
-                    });
-                }
-                // Incidence geometry: how obliquely the spray cone meets the
-                // wall (cos) and which way it leans across it (tilt).
-                let cos_incidence = (-ray.dir.dot(frame.normal)).clamp(0.0, 1.0);
-                let proj = ray.dir - frame.normal * ray.dir.dot(frame.normal);
-                let tilt = Vec2::new(proj.dot(frame.u), proj.dot(frame.v));
-                let ctx = SprayContext {
-                    distance: spray_distance.unwrap_or(hit.t),
-                    cos_incidence,
-                    tilt,
-                    dt,
-                    shake_level: s.shake_level,
-                };
-                let now_ms = s.clock_u32();
-                if let (Some(p), Some(stroke)) = (&mut s.painter, &mut s.active_stroke) {
-                    let before = stroke.dabs.len();
-                    p.advance(uv, &ctx, &mut stroke.dabs);
-                    dabs_added = (stroke.dabs.len() - before) as u32;
-                    canvas_changed |= dabs_added > 0;
-                    if let Some(t) = &mut stroke.timing {
-                        stamp_dab_times(t, now_ms, dt, dabs_added as usize);
-                    }
-                    // 垂れ: oversaturated cells run down the wall (real mode).
-                    if s.mode == SprayMode::Real {
-                        for i in before..stroke.dabs.len() {
-                            let dab = stroke.dabs[i];
-                            if let Some(density) = s.density.accumulate(&dab) {
-                                stroke.drips.push(spawn_drip(dab.uv, density, &mut s.rng));
-                                if let Some(t) = &mut stroke.timing {
-                                    let at = t.dab_ms.get(i).copied().unwrap_or(0);
-                                    let floor = t.drip_ms.last().copied().unwrap_or(0);
-                                    t.drip_ms.push(at.max(floor));
-                                }
-                                canvas_changed = true;
-                            }
-                        }
-                    }
-                }
+            .update(hit.map(|h| h.t), input.lidar_center_depth_m, tracking);
+        let uv = hit
+            .zip(self.frame)
+            .filter(|_| self.locked.is_some() && input.tracking == TrackingStateF::Normal)
+            .map(|(h, f)| f.to_local(ray.at(h.t)))
+            .filter(|p| p.x.abs() <= 1000. && p.y.abs() <= 1000.);
+        let delta = f64::from(input.dt_seconds.min(0.1)) * 1000. + self.fraction_ms;
+        let elapsed = delta.round() as u32;
+        let now = self.doc.canvas_ms.saturating_add(elapsed);
+        let dt = now - self.doc.canvas_ms;
+        let even = dt + self.carry;
+        let shake = spray::spray_agitation(self.shake, self.impulse, even / 2 * 2);
+        let assisted = self.mode == SprayModeF::Casual;
+        let layer = self.doc.layers.iter().find(|l| l.id == input.layer_id);
+        let wants = input.spraying
+            && input.pressure_bps > 0
+            && layer.is_some_and(|l| Some(l.id) == self.selected && l.finish == input.finish);
+        let mut next = None;
+        let mut batch = Batch::default();
+        let mut first = false;
+        if let (Some(p), Some(dist)) = (uv.filter(|_| wants), estimate.distance) {
+            let speed = if dt > 0 {
+                self.last_uv.map_or(0, |prev| {
+                    ((p - prev).len() * 1e6 / dt as f32).round() as u32
+                })
+            } else {
+                0
+            };
+            let n = Nozzle {
+                distance_mm: (dist * 1000.).round() as u32,
+                tilt_mdeg: input.tilt_mdeg,
+                speed_mm_s: speed,
+                pressure: input.pressure_bps,
+                shake,
+                cap: input.cap,
+                assisted,
+                layer: input.layer_id,
+            };
+            let current = self.painter.filter(|_| self.cap == input.cap);
+            let pressed = current.is_none();
+            let mut painter =
+                current.unwrap_or_else(|| Painter::begin(self.doc.strokes.len() as u32, p, now));
+            first = !painter.deposited;
+            batch = painter.advance(p, n, now, dt, pressed, &self.cells);
+            painter.deposited |= !batch.marks.is_empty();
+            next = Some(painter)
+        }
+        let old_clock = self.doc.canvas_ms;
+        self.doc.canvas_ms = now;
+        let prior_revision = self.live.revision;
+        let published = self.paint(&input, &batch, first, next.map_or(now, |p| p.start_ms));
+        let mut patches = match published {
+            Ok(p) => p,
+            Err(e) => {
+                self.doc.canvas_ms = old_clock;
+                return Err(e);
             }
+        };
+        if self.live.revision == prior_revision && !self.pending.is_empty() {
+            patches = self.live.patches(&std::mem::take(&mut self.pending))
+        } else {
+            self.pending.clear()
         }
-        if canvas_changed {
-            s.canvas.bump_dabs();
+        self.marks += batch.marks.len();
+        self.cells.extend(batch.cells);
+        self.painter = next;
+        self.cap = input.cap;
+        self.last_uv = uv;
+        self.last_camera = camera;
+        self.frame_id = id;
+        self.fraction_ms = delta - f64::from(elapsed);
+        self.carry = even % 2;
+        self.shake = shake;
+        let impulse = std::mem::take(&mut self.impulse);
+        if input.tracking != TrackingStateF::Normal {
+            self.hiss = 0
         }
-        if !input.spraying {
-            s.end_stroke();
-        }
-
-        let spraying = s.painter.is_some();
-        FrameOutputF {
-            aimed_wall_id: s.aimed,
-            locked_wall_id: s.locked,
-            distance_m: est.distance,
-            distance_reliability: est.reliability,
-            distance_lidar_fused: est.fused_lidar,
-            spray_uv,
-            dabs_added,
-            canvas_dirty: s.canvas.revision() != s.seen_revision,
-            stroke_active: s.active_stroke.is_some(),
+        let a = spray::spray_sensory(
+            batch.flow,
+            batch.gain,
+            impulse,
+            input.cap as u8,
+            assisted,
+            self.hiss,
+            dt,
+        );
+        self.hiss = a.hiss_bps;
+        let audio = AudioSensoryF {
+            frame_id: id,
+            canvas_ms: now,
+            rattle_bps: a.rattle_bps,
+            hiss_bps: a.hiss_bps,
+            pitch_hz: a.pitch_hz,
+            haptic_bps: a.haptic_bps,
+        };
+        let lux = input.ambient_lux.or(self.lux).unwrap_or(500);
+        let sun = input
+            .sun_elevation_mdeg
+            .or_else(|| {
+                if input.ambient_lux.is_none() {
+                    self.sun
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| 6000 - ((10000 - lux.min(1000) * 10) * 12000 / 10000) as i32);
+        self.lux = Some(lux);
+        self.sun = Some(sun);
+        let flow = f32::from(batch.flow) / 10000.;
+        Ok(FrameOutputF {
+            frame_id: id,
+            canvas_ms: now,
+            revision: self.live.revision,
+            patches,
+            view: self.live.wall_view(self.local_frame()),
+            layers: self.doc.layers.clone(),
+            audio,
+            lighting: scene::compute_lighting_state(lux, sun),
+            aimed_wall_id: self.aimed,
+            locked_wall_id: self.locked,
+            distance_m: estimate.distance,
+            distance_reliability: estimate.reliability,
+            distance_lidar_fused: estimate.fused_lidar,
+            spray_uv: uv.map(Into::into),
+            dabs_added: batch.dabs,
+            stroke_active: self.painter.is_some(),
+            canvas_dirty: self.seen != self.live.revision,
             spray: SprayStateF {
-                spraying,
-                mode: s.mode.into(),
-                flow: s.painter.as_ref().map_or(0.0, |p| p.flow()),
-                density: s.painter.as_ref().map_or(0.0, |p| p.density()),
-                shake_level: s.shake_level,
+                spraying: batch.flow > 0,
+                mode: self.mode,
+                flow,
+                density: flow,
+                shake_level: f32::from(shake) / 10000.,
             },
-        }
-    }
-
-    /// Lock the wall currently under the nozzle. Returns the locked id.
-    pub fn lock_aimed(&self) -> Option<u64> {
-        let mut s = self.state.lock().unwrap();
-        let id = s.aimed?;
-        self.lock_inner(&mut s, id)
-    }
-
-    /// Lock a specific wall by id.
-    pub fn lock_wall(&self, id: u64) -> Option<u64> {
-        let mut s = self.state.lock().unwrap();
-        self.lock_inner(&mut s, id)
-    }
-
-    pub fn unlock(&self) {
-        let mut s = self.state.lock().unwrap();
-        s.end_stroke();
-        s.locked = None;
-        s.distance.reset();
-    }
-
-    /// Switch spray mode (カジュアル / リアル). Applies to the next stroke;
-    /// any in-flight stroke ends first.
-    pub fn set_mode(&self, mode: SprayModeF) {
-        let mut s = self.state.lock().unwrap();
-        s.end_stroke();
-        s.mode = mode.into();
-    }
-
-    pub fn mode(&self) -> SprayModeF {
-        self.state.lock().unwrap().mode.into()
-    }
-
-    /// Casual-mode brush preset. Applies to the next stroke.
-    pub fn set_preset(&self, preset: BrushPresetF) {
-        let mut s = self.state.lock().unwrap();
-        s.end_stroke();
-        s.preset = preset;
-    }
-
-    pub fn preset(&self) -> BrushPresetF {
-        self.state.lock().unwrap().preset
-    }
-
-    /// Swap the spray cap (real mode). Applies to the next stroke.
-    pub fn set_cap(&self, cap: SprayCapF) {
-        let mut s = self.state.lock().unwrap();
-        s.end_stroke();
-        s.cap = cap;
-    }
-
-    pub fn cap(&self) -> SprayCapF {
-        self.state.lock().unwrap().cap
-    }
-
-    /// 缶を振る: one shake gesture mixes the can a bit more.
-    pub fn shake(&self) {
-        let mut s = self.state.lock().unwrap();
-        s.shake_level = (s.shake_level + SHAKE_PER_GESTURE).min(1.0);
-    }
-
-    /// Current shake level 0..1 (also reported in every tick's spray state).
-    pub fn shake_level(&self) -> f32 {
-        self.state.lock().unwrap().shake_level
-    }
-
-    /// Current spray color. Applies to the next stroke.
-    pub fn set_color(&self, color: SprayColorF) {
-        let mut s = self.state.lock().unwrap();
-        s.color_index = palette::index_of(color);
-    }
-
-    pub fn color(&self) -> SprayColorF {
-        palette::id_of(self.state.lock().unwrap().color_index)
-    }
-
-    pub fn undo(&self) -> bool {
-        let mut s = self.state.lock().unwrap();
-        if s.active_stroke.is_some() {
-            return false;
-        }
-        s.canvas.undo()
-    }
-
-    pub fn redo(&self) -> bool {
-        let mut s = self.state.lock().unwrap();
-        if s.active_stroke.is_some() {
-            return false;
-        }
-        s.canvas.redo()
-    }
-
-    pub fn clear(&self) {
-        let mut s = self.state.lock().unwrap();
-        s.end_stroke();
-        s.canvas.clear();
-        s.density.reset();
-    }
-
-    pub fn can_undo(&self) -> bool {
-        self.state.lock().unwrap().canvas.can_undo()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        self.state.lock().unwrap().canvas.can_redo()
-    }
-
-    /// Number of walls currently tracked (for UI hints).
-    pub fn wall_count(&self) -> u32 {
-        self.state.lock().unwrap().registry.len() as u32
-    }
-
-    /// Wall texture for the AR view: stamps only paint added since the last
-    /// call (full re-render after undo/redo/clear/load or when paint outgrows
-    /// the image). `None` while there is no canvas frame or no paint. Marks
-    /// the canvas clean (`FrameOutputF::canvas_dirty`).
-    pub fn render_live_canvas(&self) -> Option<LiveCanvasImageF> {
-        let mut guard = self.state.lock().unwrap();
-        let s = &mut *guard;
-        s.seen_revision = s.canvas.revision();
-        let frame = s.canvas.frame()?;
-        let mut strokes: Vec<&Stroke> = s.canvas.strokes().iter().collect();
-        strokes.extend(s.active_stroke.as_ref());
-        s.live.update(&strokes, s.canvas.rewrites());
-        let (view, rgba) = s.live.image()?;
-        Some(LiveCanvasImageF {
-            frame: CanvasFrameF {
-                origin: frame.origin.into(),
-                axis_u: frame.u.into(),
-                axis_v: frame.v.into(),
-                normal: frame.normal.into(),
-            },
-            width: view.width,
-            height: view.height,
-            rgba: rgba.to_vec(),
-            min_u: view.left_u,
-            min_v: view.top_v - view.height_m(),
-            width_m: view.width_m(),
-            height_m: view.height_m(),
-            pixels_per_meter: 1.0 / view.m_per_px,
         })
     }
-
-    /// Raw canvas contents (strokes, including the in-flight one). Marks the
-    /// canvas clean.
-    pub fn canvas_snapshot(&self) -> CanvasSnapshotF {
-        let mut s = self.state.lock().unwrap();
-        // Include any in-flight stroke so painting appears live.
-        let (frame, mut strokes) = s.canvas.snapshot(palette::color);
-        if let Some(active) = &s.active_stroke {
-            strokes.push(crate::ffi::StrokeF {
-                palette_index: active.palette_index,
-                color: palette::color(active.palette_index),
-                dabs: active.dabs.iter().map(dab_f).collect(),
-                drips: active.drips.iter().map(drip_f).collect(),
-            });
+    fn paint(
+        &mut self,
+        input: &FrameInputF,
+        b: &Batch,
+        first: bool,
+        start_ms: u32,
+    ) -> Result<Vec<DirtyPatchF>, CoreError> {
+        let count = b.marks.len();
+        if count == 0 {
+            return self.live.update(&self.doc, Update::Idle, self.memory());
         }
-        s.seen_revision = s.canvas.revision();
-        CanvasSnapshotF {
-            frame: frame.map(|f| CanvasFrameF {
-                origin: f.origin.into(),
-                axis_u: f.u.into(),
-                axis_v: f.v.into(),
-                normal: f.normal.into(),
-            }),
-            dab_count: strokes.iter().map(|st| st.dabs.len() as u32).sum(),
-            strokes,
+        if (first && self.doc.strokes.len() >= MAX_STROKES) || count > MAX_MARKS - self.marks {
+            return Err(CoreError::CapacityReached);
         }
-    }
-
-    /// Serialize the canvas with stroke timing.
-    pub fn serialize_canvas(&self) -> Vec<u8> {
-        let s = self.state.lock().unwrap();
-        let created = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        serialize::encode(&s.canvas, created)
-    }
-
-    /// Replace the canvas from serialized bytes.
-    pub fn load_canvas(&self, bytes: Vec<u8>) -> Result<(), CoreError> {
-        let (frame, strokes, _created) =
-            serialize::decode(&bytes).map_err(CoreError::CorruptData)?;
-        let mut s = self.state.lock().unwrap();
-        s.end_stroke();
-        // Continue the clock after the loaded work so new strokes replay
-        // after the old ones.
-        let loaded_end = strokes
-            .iter()
-            .filter_map(|st| st.timing.as_ref().map(StrokeTiming::end_ms))
-            .max()
-            .unwrap_or(0);
-        s.clock_ms = s.clock_ms.max(loaded_end as f64);
-        s.canvas.replace(frame, strokes);
-        s.density.reset();
-        Ok(())
-    }
-}
-
-/// Time-stamp the `added` dabs appended this tick. They were laid along the
-/// path covered during the last `dt`, so spread them evenly across it
-/// instead of piling them on the frame boundary.
-fn stamp_dab_times(t: &mut StrokeTiming, now_ms: u32, dt: f32, added: usize) {
-    let end = now_ms.saturating_sub(t.start_ms);
-    let span = (dt * 1000.0).round() as u32;
-    let floor = t.dab_ms.last().copied().unwrap_or(0);
-    for k in 1..=added {
-        let back = span * (added - k) as u32 / added as u32;
-        t.dab_ms.push(end.saturating_sub(back).max(floor));
-    }
-}
-
-impl Engine {
-    fn lock_inner(&self, s: &mut EngineState, id: u64) -> Option<u64> {
-        let wall = s.registry.get(id)?;
-        // Freeze the canvas frame on first lock: drawn geometry is stable in
-        // this frame from then on, facing the user and upright.
-        let frame = PlaneFrame::facing(wall.plane(), s.last_camera, Vec3::UP);
-        s.canvas.set_frame(frame);
-        s.locked = Some(id);
-        s.distance.reset();
-        Some(id)
+        // The incoming batch, both mark buffers during growth, and the rollback
+        // state all coexist with the tiles. Budget the peak before allocating.
+        let scratch = b.cells.len() * 160 + b.marks.capacity() * size_of::<MarkF>();
+        let (from, capacity) = if first {
+            (0, 0)
+        } else {
+            let stroke = self.doc.strokes.last().ok_or(CoreError::Conflict)?;
+            if Arc::strong_count(stroke) != 1 {
+                return Err(CoreError::Conflict);
+            }
+            (stroke.marks.len(), stroke.marks.capacity())
+        };
+        let needed = from + count;
+        let available =
+            crate::live::CPU_LIMIT.saturating_sub(self.memory() + self.live.storage() + scratch);
+        let replacement = if needed > capacity {
+            let limit = available / size_of::<MarkF>();
+            if needed > limit {
+                return Err(CoreError::CapacityReached);
+            }
+            let requested = needed.max(capacity.saturating_mul(2).min(MAX_MARKS).min(limit));
+            let mut marks = Vec::new();
+            marks
+                .try_reserve_exact(requested)
+                .map_err(|_| CoreError::CapacityReached)?;
+            if !first {
+                marks.extend_from_slice(&self.doc.strokes.last().ok_or(CoreError::Conflict)?.marks);
+            }
+            Some(marks)
+        } else {
+            None
+        };
+        if first {
+            self.doc
+                .strokes
+                .try_reserve(1)
+                .map_err(|_| CoreError::CapacityReached)?;
+            self.undo
+                .try_reserve(1)
+                .map_err(|_| CoreError::CapacityReached)?;
+            let color = palette::color(palette::index_of(self.color));
+            self.doc.strokes.push(Arc::new(StrokeF {
+                start_ms,
+                layer_id: input.layer_id,
+                cap: input.cap,
+                color,
+                marks: vec![],
+            }))
+        }
+        let index = self.doc.strokes.len() - 1;
+        let s = Arc::get_mut(&mut self.doc.strokes[index]).ok_or(CoreError::Conflict)?;
+        let saved = replacement.map(|marks| std::mem::replace(&mut s.marks, marks));
+        s.marks.extend_from_slice(&b.marks);
+        let rollback_bytes = saved
+            .as_ref()
+            .map_or(0, |old| old.capacity() * size_of::<MarkF>());
+        match self.live.update(
+            &self.doc,
+            Update::Append {
+                stroke: index,
+                from,
+            },
+            self.memory() + scratch + rollback_bytes,
+        ) {
+            Ok(patches) => {
+                if first {
+                    self.undo.push(Edit::RemoveStroke);
+                    self.redo.clear()
+                }
+                Ok(patches)
+            }
+            Err(e) => {
+                if first {
+                    self.doc.strokes.pop();
+                } else {
+                    let stroke =
+                        Arc::get_mut(&mut self.doc.strokes[index]).ok_or(CoreError::Conflict)?;
+                    if let Some(original) = saved {
+                        stroke.marks = original;
+                    } else {
+                        stroke.marks.truncate(from);
+                    }
+                }
+                Err(e)
+            }
+        }
     }
 }

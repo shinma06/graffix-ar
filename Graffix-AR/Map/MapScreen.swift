@@ -208,10 +208,11 @@ private struct SpotDetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                if spot.kind == .workOther, let urlString = spot.authorUrl,
-                   let url = URL(string: urlString) {
+                if spot.kind == .workOther, let reference = spot.authorLink,
+                   let destination = try? externalUrl(kind: reference.kind, key: reference.key),
+                   let url = URL(string: destination) {
                     Link(destination: url) {
-                        Label("作者のSNSを見る", systemImage: "safari")
+                        Label("作者のリンクを見る", systemImage: "safari")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)

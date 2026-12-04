@@ -25,7 +25,7 @@ struct RootView: View {
             MapScreen(
                 worksStore: worksStore,
                 location: location,
-                workPinProvider: MockWorkPinProvider(),
+                workPinProvider: CatalogWorkPinProvider(),
                 focusRequest: $mapFocus
             )
             .tabItem { Label("マップ", systemImage: "map.fill") }

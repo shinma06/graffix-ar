@@ -89,6 +89,13 @@ pub proof fn lemma_heading_destination(current: i64, target: i64)
         (current + turn(current, target)) % 36_000 == target % 36_000,
         (target - current) % 36_000 == 18_000 ==> turn(current, target) == -18_000,
 {
+    use vstd::arithmetic::div_mod::{
+        lemma_add_mod_noop, lemma_fundamental_div_mod, lemma_mod_multiples_vanish,
+    };
+    let x = target - current + 18_000;
+    lemma_fundamental_div_mod(x, 36_000);
+    lemma_mod_multiples_vanish(-(x / 36_000), target as int, 36_000);
+    lemma_add_mod_noop(target - current, 18_000, 36_000);
 }
 
 pub open spec fn in_radius(distance: u32, radius: u32) -> bool {
@@ -418,6 +425,22 @@ pub proof fn lemma_key_alphabet(kind: u8, key: Seq<u8>, i: int)
         }
     } else {
         assert(token_byte(kind, key, i));
+    }
+}
+
+pub proof fn lemma_key_kinds(kind: u8, key: Seq<u8>, sep: int)
+    requires
+        key_result(kind, key, true),
+    ensures
+        kind == 1 || kind == 2 || kind == 3 || kind == 4 || kind == 17 || kind == 18 || kind == 19,
+        kind == 19 && 0 <= sep < key.len() && key[sep] == b':' ==> token(19, key.take(sep))
+            && !reserved(key.take(sep)) && token(19, key.skip(sep + 1)),
+{
+    if kind == 19 {
+        let s = choose|s: int| soundcloud_pair(key, s);
+        if 0 <= sep < key.len() && key[sep] == b':' {
+            lemma_pair_separator(key, s, sep);
+        }
     }
 }
 
