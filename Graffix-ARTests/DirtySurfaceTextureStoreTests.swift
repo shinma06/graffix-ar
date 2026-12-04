@@ -58,6 +58,39 @@ final class DirtySurfaceTextureStoreTests: XCTestCase {
         XCTAssertEqual(store.residentBytes, 0)
     }
 
+    func testBaseRevisionGapOnIdleFrameRecoversBothPlanesAndAcceptsCoalescedEdits() throws {
+        let store = try DirtySurfaceTextureStore(device: WallFixture.device())
+        try store.replace(with: WallFixture.frame(3, []))
+        var frame = try Engine().tick(input: WallFixture.input())
+        frame.layers = [WallFixture.base]
+        frame.view = WallFixture.view()
+        frame.baseRevision = 4
+        frame.revision = 4
+        frame.patches = []
+        frame.resetSurface = false
+        let missed = WallFixture.patch(7, 9, aux: [41, 23, 11, 0], rev: 4)
+        var snapshots = 0
+        try store.apply(frame) { snapshots += 1; return WallFixture.frame(4, [missed]) }
+        XCTAssertEqual(snapshots, 1)
+        XCTAssertEqual(read(store, x: 7, y: 9), [32, 12, 9, 255])
+        XCTAssertEqual(read(store, x: 7, y: 9, aux: true), [41, 23, 11, 0])
+
+        frame.revision = 7
+        frame.patches = [WallFixture.patch(11, 12, rev: 7)]
+        try store.apply(frame) { XCTFail("A covering delta includes the intervening edits"); throw WallRenderError.staleSnapshot }
+        XCTAssertEqual(store.lastRevision, 7)
+        XCTAssertEqual(read(store, x: 11, y: 12), [32, 12, 9, 255])
+        frame.baseRevision = 7
+        frame.resetSurface = true
+        frame.patches = []
+        try store.apply(frame) { snapshots += 1; return WallFixture.frame(7, []) }
+        XCTAssertEqual(read(store, x: 7, y: 9), [0, 0, 0, 0])
+        frame.resetSurface = false
+        store.invalidate()
+        try store.apply(frame) { snapshots += 1; return WallFixture.frame(7, []) }
+        XCTAssertEqual(snapshots, 3)
+    }
+
     func testInvalidDeltaAndFailedSnapshotLeavePublishedPairUntouchedAndRetry() throws {
         let store = try DirtySurfaceTextureStore(device: WallFixture.device())
         try store.replace(with: WallFixture.frame(2, [WallFixture.patch(2, 2, rev: 2)]))

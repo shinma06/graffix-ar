@@ -1,0 +1,436 @@
+import Foundation
+import MapKit
+import Observation
+import UIKit
+import UserNotifications
+
+enum StreetMapFilter: CaseIterable, Hashable {
+    case all, liveDrops, nightNeon, openWalls, mine
+
+    var kinds: [SpotKindF] {
+        switch self {
+        case .all: [.liveDrop, .nightNeon, .legalWall, .myPieces]
+        case .liveDrops: [.liveDrop]
+        case .nightNeon: [.nightNeon]
+        case .openWalls: [.legalWall]
+        case .mine: [.myPieces]
+        }
+    }
+}
+
+struct StreetPiece: Sendable {
+    let workId: WorkId
+    let spot: SpotF?
+    let freshness: WallFreshnessF
+    let dropStatus: ClaimDecisionF?
+}
+
+struct StreetSpotDetail {
+    let spot: SpotF
+    let creator: ProfileF
+    let drop: WallDropF?
+}
+
+private struct StreetFeed: Sendable {
+    var items: [FeedItemF] = []
+    var next: WorkId?
+    var revision: UInt64 = 0
+}
+
+private struct PieceReference: Sendable {
+    let id: WorkId
+    let spot: SpotF?
+    let dropId: DropId?
+}
+
+private actor StreetCatalog {
+    let repository: StreetRepository
+    let collector: CollectorId
+    private let nowMs: @Sendable () -> UInt64
+    private struct Cached<Value> {
+        let value: Value
+        let expires: ContinuousClock.Instant
+    }
+    private var freshness: [WorkId: Cached<WallFreshnessF>] = [:]
+    private var decisions: [DropId: Cached<ClaimDecisionF>] = [:]
+    private var hadLocation = false
+    private var feed = StreetFeed()
+
+    init(repository: StreetRepository, collector: CollectorId, nowMs: @escaping @Sendable () -> UInt64) {
+        self.repository = repository
+        self.collector = collector
+        self.nowMs = nowMs
+    }
+
+    func read<T: Sendable>(_ query: @Sendable (StreetRepository) throws -> T) rethrows -> T {
+        try query(repository)
+    }
+
+    func clearLocationCache() { decisions.removeAll() }
+
+    // 表示だけを最長2秒キャッシュ。獲得・通知は必ず新しい Rust の取引を実行する。
+    func piece(_ ref: PieceReference, fix: LocationFixF?) throws -> StreetPiece {
+        try piece(ref, fix: fix, now: nowMs(), instant: .now)
+    }
+
+    func visiblePieces(_ refs: [PieceReference], limit: Int, fix: LocationFixF?) throws -> [StreetPiece] {
+        let now = nowMs(), instant = ContinuousClock.now
+        var result: [StreetPiece] = []
+        for ref in refs {
+            guard result.count < limit else { break }
+            let wall = try piece(ref, fix: fix, now: now, instant: instant)
+            if wall.freshness.opacityBps > 0 { result.append(wall) }
+        }
+        return result
+    }
+
+    private func piece(_ ref: PieceReference, fix: LocationFixF?, now: UInt64,
+                       instant: ContinuousClock.Instant) throws -> StreetPiece {
+        let id = ref.id
+        let state: WallFreshnessF
+        if let hit = freshness[id], instant < hit.expires {
+            state = hit.value
+        } else {
+            state = try repository.wallFreshness(workId: id, nowMs: now)
+            freshness[id] = Cached(value: state, expires: instant + .seconds(2))
+        }
+        if hadLocation != (fix != nil) {
+            clearLocationCache()
+            hadLocation = fix != nil
+        }
+        let decision = try ref.dropId.map { drop in
+            if let hit = decisions[drop], instant < hit.expires { return hit.value }
+            let value = try repository.dropStatus(dropId: drop, collectorId: collector, nowMs: now, fix: fix)
+            decisions[drop] = Cached(value: value, expires: instant + .seconds(2))
+            return value
+        }
+        return StreetPiece(workId: id, spot: ref.spot, freshness: state, dropStatus: decision)
+    }
+
+    func claim(_ id: DropId, fix: LocationFixF?) throws -> ClaimReceiptF {
+        let receipt = try repository.claimDrop(dropId: id, collectorId: collector, nowMs: nowMs(), fix: fix)
+        decisions[id] = nil
+        return receipt
+    }
+
+    func feed(after cursor: WorkId?) throws -> StreetFeed {
+        if let cursor, cursor != feed.next { return feed }
+        let page = try repository.feedForCollector(after: cursor, limit: 100, collectorId: collector)
+        if cursor == nil { feed.items = page.items } else { feed.items += page.items }
+        feed.next = page.next
+        feed.revision += 1
+        return feed
+    }
+
+    func react(_ id: WorkId, kind: ReactionKind) throws -> (ReactionF, StreetFeed) {
+        let result = try repository.react(workId: id, collectorId: collector, kind: kind)
+        freshness[id] = nil
+        if let index = feed.items.firstIndex(where: { $0.workId == id }) {
+            let summary = try repository.reactionSummary(workId: id, collectorId: collector)
+            feed.items[index].heartCount = summary.heartCount
+            feed.items[index].fireCount = summary.fireCount
+            feed.items[index].reactedHeart = summary.reactedHeart
+            feed.items[index].reactedFire = summary.reactedFire
+            feed.revision += 1
+        }
+        return (result, feed)
+    }
+
+    func entered(_ id: DropId, fix: LocationFixF) throws -> Bool {
+        try repository.notifyEntry(dropId: id, collectorId: collector, nowMs: nowMs(), fix: fix, subscribed: true)
+    }
+
+    func regions(center: GeoPointF, slots: UInt8) throws -> [DropRegion] {
+        let cells = try Set(repository.nearbyCells(center: center, subscribed: true, availableSlots: slots))
+        let spots = try repository.spots(filter: StreetMapFilter.all.kinds, center: center)
+        return try spots.compactMap { spot in
+            guard let id = spot.dropId, cells.contains(try proximityCell(point: spot.position)) else { return nil }
+            let drop = try repository.dropDetails(id: id)
+            return DropRegion(dropId: id, center: spot.position, radiusM: drop.radiusM)
+        }
+    }
+}
+
+/// Street、Spray、Map、Feed & Profile が共有する端末内の窓口。画面への反映だけを MainActor で行う。
+@MainActor
+@Observable
+final class StreetAppStore {
+    let works: LocalWorkStore
+    let location: LocationDropAdapter
+    let timelapse = TimelapseExportModel()
+    private let catalog: StreetCatalog
+    private let preferences: UserDefaults
+
+    private var feed = StreetFeed()
+    var globalFeed: [FeedItemF] { feed.items }
+    var nextPage: WorkId? { feed.next }
+    private(set) var spots: [SpotF] = []
+    private(set) var locker: LockerF
+    private(set) var followed: Set<CreatorId>
+    private(set) var selectedSpot: StreetSpotDetail?
+    private(set) var proximityError: (any Error)?
+    @ObservationIgnored private var mapTask: Task<Void, Never>?
+    @ObservationIgnored private var selection = UUID()
+    @ObservationIgnored private var subscription = UUID()
+    var followingFeed: [FeedItemF] { globalFeed.filter { followed.contains($0.creatorId) } }
+
+    private init(repository: StreetRepository, works: LocalWorkStore, location: LocationDropAdapter,
+                 preferences: UserDefaults, nowMs: @escaping @Sendable () -> UInt64) {
+        let collector: CollectorId = "local"
+        catalog = StreetCatalog(repository: repository, collector: collector, nowMs: nowMs)
+        locker = LockerF(collectorId: collector, items: [])
+        self.works = works
+        self.location = location
+        self.preferences = preferences
+        followed = Set(preferences.stringArray(forKey: "street.following") ?? [])
+    }
+
+    @concurrent private static func repository(store: LocalStreetStore, links: [CatalogLinkF]) async throws -> StreetRepository {
+        try StreetRepository.withCatalogLinks(store: store, links: links)
+    }
+
+    static func open(works: LocalWorkStore = LocalWorkStore(), links: [CatalogLinkF] = []) async throws -> StreetAppStore {
+        let repository = try await repository(store: LocalStreetStore(), links: links)
+        let store = StreetAppStore(repository: repository, works: works, location: LocationDropAdapter(),
+                                   preferences: .standard, nowMs: { UInt64(Date.now.timeIntervalSince1970 * 1000) })
+        try await store.load()
+        return store
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    /// 位置・時計を注入する場合は、作品、収集記録、フォロー、購読設定も専用領域に分ける。
+    static func openSimulation(name: UUID, nowMs: (@Sendable () -> UInt64)? = nil,
+                               links: [CatalogLinkF] = []) async throws -> StreetAppStore {
+        let directory = URL.applicationSupportDirectory.appending(path: "StreetSimulation").appending(path: name.uuidString)
+        guard let defaults = UserDefaults(suiteName: "Graffix.StreetSimulation." + name.uuidString) else {
+            throw CoreError.Conflict
+        }
+        let repo = try await repository(store: LocalStreetStore(directory: directory), links: links)
+        let clock: @Sendable () -> UInt64
+        if let nowMs {
+            clock = nowMs
+        } else {
+            let opening = try await showcaseOpening(in: repo)
+            clock = { opening }
+        }
+        let store = StreetAppStore(repository: repo, works: LocalWorkStore(directory: directory.appending(path: "works")),
+                                   location: .simulation(), preferences: defaults, nowMs: clock)
+        try await store.load()
+        return store
+    }
+
+    @concurrent private static func showcaseOpening(in repository: StreetRepository) async throws -> UInt64 {
+        let spots = try repository.spots(filter: StreetMapFilter.all.kinds, center: nil)
+        let starts = try spots.compactMap(\.dropId).map { try repository.dropDetails(id: $0).startMs }
+        guard let opening = starts.max() else { throw CoreError.InvalidInput }
+        return opening
+    }
+
+    func teleport(to spotId: SpotId) async throws {
+        let spot = try await catalog.read { try $0.spot(id: spotId) }
+        try location.teleport(to: spot)
+        await catalog.clearLocationCache()
+        try await refreshMap()
+    }
+    #endif
+
+    private func load() async throws {
+        location.onLocationChange = { [weak self] in
+            guard let self else { return }
+            self.mapTask?.cancel()
+            self.mapTask = Task { [weak self] in
+                do { try await self?.refreshMap() }
+                catch where !Task.isCancelled { self?.proximityError = error }
+                catch {}
+            }
+        }
+        location.onEntry = { [weak self] id, fix in
+            Task { [weak self] in await self?.handleEntry(id, fix: fix) }
+        }
+        location.setSubscription(preferences.bool(forKey: "street.proximity"))
+        try await refresh()
+    }
+
+    func refresh() async throws {
+        publishFeed(try await catalog.feed(after: nil))
+        try await refreshMap()
+        try await refreshLocker()
+    }
+
+    func loadMoreFeed() async throws {
+        guard let cursor = nextPage else { return }
+        publishFeed(try await catalog.feed(after: cursor))
+    }
+
+    private func publishFeed(_ update: StreetFeed) {
+        if update.revision > feed.revision { feed = update }
+    }
+
+    func setFollowing(_ creator: CreatorId, enabled: Bool) {
+        if enabled { followed.insert(creator) } else { followed.remove(creator) }
+        preferences.set(followed.sorted(), forKey: "street.following")
+    }
+
+    func profile(id: CreatorId) async throws -> ProfileF {
+        try await catalog.read { try $0.profile(id: id) }
+    }
+
+    func mapSpots(_ filter: StreetMapFilter) -> [SpotF] {
+        spots.filter { filter.kinds.contains($0.kind) }
+    }
+
+    private func refreshMap() async throws {
+        let center = location.fix?.position
+        let sorted = try await catalog.read { try $0.spots(filter: StreetMapFilter.all.kinds, center: center) }
+        try Task.checkCancellation()
+        guard center == location.fix?.position else { return }
+        spots = sorted
+        if let id = selectedSpot?.spot.id, !spots.contains(where: { $0.id == id }) {
+            selection = UUID()
+            selectedSpot = nil
+        }
+        if location.subscribed, let center {
+            let regions = try await catalog.regions(center: center, slots: location.availableSlots)
+            try Task.checkCancellation()
+            guard center == location.fix?.position else { return }
+            location.replaceRegions(regions)
+        }
+    }
+
+    func selectSpot(_ id: SpotId?) async throws {
+        let request = UUID()
+        selection = request
+        guard let id else { selectedSpot = nil; return }
+        let detail = try await catalog.read { repository in
+            let spot = try repository.spot(id: id)
+            return StreetSpotDetail(spot: spot, creator: try repository.profile(id: spot.creatorId),
+                                    drop: try spot.dropId.map { try repository.dropDetails(id: $0) })
+        }
+        if selection == request { selectedSpot = detail }
+    }
+
+    func openWalkingRoute(to spot: SpotF) -> Bool {
+        let item = MKMapItem(location: CLLocation(latitude: spot.position.lat, longitude: spot.position.lon), address: nil)
+        item.name = spot.title
+        return item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeWalking])
+    }
+
+    private func reference(_ workId: WorkId) -> PieceReference {
+        let spot = spots.first { $0.workId == workId }
+        let drop = spot?.dropId ?? globalFeed.first { $0.workId == workId }?.dropId
+        return PieceReference(id: workId, spot: spot, dropId: drop)
+    }
+
+    func piece(workId: WorkId) async throws -> StreetPiece {
+        try await catalog.piece(reference(workId), fix: location.fix)
+    }
+
+    func nearbyPieces(limit: Int = 20) async throws -> [StreetPiece] {
+        try await catalog.visiblePieces(spots.compactMap(\.workId).map(reference), limit: limit, fix: location.fix)
+    }
+
+    func featuredPieces(limit: Int = 20) async throws -> [StreetPiece] {
+        try await catalog.visiblePieces(globalFeed.map { reference($0.workId) }, limit: limit, fix: location.fix)
+    }
+
+    func claimDrop(dropId: DropId) async throws -> ClaimReceiptF {
+        try await claimDrop(dropId: dropId, location: location.observation)
+    }
+
+    func claimDrop(dropId: DropId, location sample: LocationDropAdapter.Sample?) async throws -> ClaimReceiptF {
+        let receipt = try await catalog.claim(dropId, fix: location.fix(for: sample))
+        try await refreshLocker()
+        return receipt
+    }
+
+    func react(workId: WorkId, kind: ReactionKind) async throws -> ReactionF {
+        let (reaction, update) = try await catalog.react(workId, kind: kind)
+        publishFeed(update)
+        return reaction
+    }
+
+    private func refreshLocker() async throws {
+        let id = catalog.collector
+        locker = try await catalog.read { try $0.locker(id: id) }
+    }
+
+    func equip(_ rewardId: RewardId) async throws -> RewardF {
+        let id = catalog.collector
+        let reward = try await catalog.read { try $0.equip(collectorId: id, rewardId: rewardId) }
+        try await refreshLocker()
+        return reward
+    }
+
+    @discardableResult
+    func saveDraft(bytes: Data, title: String) throws -> LocalWorkRecord {
+        try works.save(canvasBytes: bytes, title: title, coordinate: nil)
+    }
+
+    func savedWork(id: WorkId) async throws -> SavedWork {
+        if let draft = works.works.first(where: { $0.id == id }) {
+            return try SavedWork(bytes: works.canvas(for: draft).bytes)
+        }
+        return try await catalog.read { try SavedWork(bytes: $0.showcaseCanvas(workId: id)) }
+    }
+
+    func publish(_ draft: LocalWorkRecord, at spotId: SpotId?) async throws {
+        let bytes = try works.canvas(for: draft).bytes
+        // 原稿・旧作品の取込を先に完了する。公開索引の失敗は同じ WorkId で再試行できる。
+        try await catalog.read {
+            try $0.registerDraft(workId: draft.id, bytes: bytes)
+            try $0.publish(workId: draft.id, spotId: spotId)
+        }
+        try await refresh()
+    }
+
+    func unpublish(_ id: WorkId) async throws {
+        try await catalog.read { try $0.unpublish(workId: id) }
+        try await refresh()
+    }
+
+    func exportTimelapse(workId: WorkId, scene: SceneConfigF, speed: Float) async throws {
+        let work = try await savedWork(id: workId)
+        try Task.checkCancellation()
+        timelapse.start(work.timelapseExport(request: defaultTimelapseExportRequest(speed: speed), scene: scene))
+    }
+
+    func openMusicLink(dropId: DropId) async throws -> Bool {
+        let link = try await catalog.read { try $0.dropDetails(id: dropId).musicLink }
+        return await open(link)
+    }
+
+    func openProfileLink(creatorId: CreatorId, kind: UInt8) async throws -> Bool {
+        let creator = try await profile(id: creatorId)
+        return await open(creator.verifiedLinks.first { $0.kind == kind })
+    }
+
+    private func open(_ link: VerifiedLinkF?) async -> Bool {
+        guard let link, let url = URL(string: link.url) else { return false }
+        return await UIApplication.shared.open(url)
+    }
+
+    func setProximityAlerts(_ enabled: Bool) async throws {
+        let request = UUID()
+        subscription = request
+        let center = UNUserNotificationCenter.current()
+        let granted = enabled ? try await center.requestAuthorization(options: [.alert]) : false
+        guard subscription == request else { return }
+        preferences.set(granted, forKey: "street.proximity")
+        location.setSubscription(granted, requestBackgroundAccess: granted)
+        try await refreshMap()
+    }
+
+    private func handleEntry(_ id: DropId, fix: LocationFixF) async {
+        do {
+            guard location.subscribed, location.fix != nil,
+                  try await catalog.entered(id, fix: fix), location.subscribed, location.fix != nil else { return }
+            let message = UNMutableNotificationContent()
+            message.title = "近くの WALL DROP"
+            message.body = spots.first(where: { $0.dropId == id })?.title ?? "Street で作品を開けます。"
+            try await UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: "Graffix.Drop." + id, content: message, trigger: nil))
+        } catch {
+            proximityError = error
+        }
+    }
+}

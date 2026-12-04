@@ -139,6 +139,23 @@ final class SpraySensoryTests: XCTestCase {
         XCTAssertEqual(sharpness.value, 0.72, accuracy: 0.00001)
     }
 
+    func testForegroundAndExplicitActivationRecoverWithoutAResumptionMessage() {
+        let audio = Recorder(), haptics = Recorder(), events = NotificationCenter()
+        let feedback = SensoryCoordinator(audio: audio, haptics: haptics, events: events)
+        feedback.activate()
+        feedback.interruptionBegan()
+        XCTAssertFalse(feedback.isRunning)
+        events.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        feedback.apply(frame(4), sharpness: 0.5)
+        feedback.interruptionBegan()
+        XCTAssertFalse(feedback.isRunning)
+        feedback.deactivate()
+        feedback.activate()
+        feedback.apply(frame(1), sharpness: 0.8)
+        XCTAssertEqual(audio.played.map(\.audio.frameId), [4, 1])
+        XCTAssertEqual(audio.played, haptics.played)
+    }
+
     func testUnsupportedHapticsAndIndependentMute() {
         let audio = Recorder(), haptics = SprayHapticEngine(supported: false)
         let feedback = SensoryCoordinator(audio: audio, haptics: haptics)

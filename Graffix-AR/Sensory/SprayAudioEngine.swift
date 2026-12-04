@@ -1,4 +1,5 @@
 import AVFAudio
+import Darwin
 import Synchronization
 
 /// Audio-thread state. Smooth the filter and level over 1/120 s, including the final release.
@@ -112,7 +113,7 @@ final class CanAudioSource: @unchecked Sendable {
     }
 
     private let releasing = Atomic<Bool>(false)
-    private let released = DispatchSemaphore(value: 0)
+    private let released = Atomic<Bool>(false)
     private let releaseSamples: Int
     private var releaseRemaining: Int
     private let capacity = 64
@@ -120,10 +121,12 @@ final class CanAudioSource: @unchecked Sendable {
     private let head = Atomic<Int>(0)
     private let tail = Atomic<Int>(0)
     private var synth: CanSynthesizer
-    private let sampleRate: Double
+    private let samplesPerHostTick: Double
 
     init(sampleRate: Double) {
-        self.sampleRate = sampleRate
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        samplesPerHostTick = sampleRate * Double(timebase.numer) / Double(timebase.denom) / 1_000_000_000
         releaseSamples = max(1, Int((sampleRate / 120).rounded()))
         releaseRemaining = releaseSamples
         synth = CanSynthesizer(sampleRate: sampleRate)
@@ -152,7 +155,10 @@ final class CanAudioSource: @unchecked Sendable {
     /// Called only by the control queue. A lost route may never call render again.
     func finishPlayback() {
         requestRelease()
-        _ = released.wait(timeout: .now() + .milliseconds(30))
+        let deadline = ContinuousClock.now + .milliseconds(30)
+        while !released.load(ordering: .acquiring), ContinuousClock.now < deadline {
+            Thread.sleep(forTimeInterval: 0.001)
+        }
     }
 
     func render(hostTime: UInt64, samples: UnsafeMutableBufferPointer<Float>) {
@@ -163,7 +169,7 @@ final class CanAudioSource: @unchecked Sendable {
                 releaseRemaining -= 1
             }
             for i in fading..<samples.count { samples[i] = 0 }
-            if fading > 0 && releaseRemaining == 0 { released.signal() }
+            if fading > 0 && releaseRemaining == 0 { released.store(true, ordering: .releasing) }
             return
         }
         var index = tail.load(ordering: .relaxed)
@@ -171,8 +177,8 @@ final class CanAudioSource: @unchecked Sendable {
         var cursor = 0
         while index != end {
             let command = slots[index]
-            let delay = command.hostTime > hostTime ? AVAudioTime.seconds(forHostTime: command.hostTime - hostTime) : 0
-            let offset = Int(min(Double(samples.count), (delay * sampleRate).rounded()))
+            let ticks = command.hostTime > hostTime ? command.hostTime - hostTime : 0
+            let offset = Int(min(Double(samples.count), (Double(ticks) * samplesPerHostTick).rounded()))
             guard offset < samples.count else { break }
             while cursor < offset {
                 samples[cursor] = synth.nextSample()
@@ -219,6 +225,7 @@ final class SprayAudioEngine: CanFeedbackOutput {
     }
 
     func play(_ cue: CanFeedbackFrame) {
+        #if !targetEnvironment(simulator)
         guard enabled else { return }
         let audio = cue.audio
         guard lastHiss != audio.hissBps || lastPitch != audio.pitchHz || audio.rattleBps > 0 else { return }
@@ -227,12 +234,7 @@ final class SprayAudioEngine: CanFeedbackOutput {
         let cmd = CanAudioSource.Command(hostTime: cue.hostTime, hiss: Float(audio.hissBps) / 10_000,
                                          pitchHz: audio.pitchHz, collision: Float(audio.rattleBps) / 10_000)
         queue.async { [playback] in playback.submit(cmd) }
-    }
-
-    func triggerRattle(intensity: Float) {
-        guard enabled else { return }
-        let cmd = CanAudioSource.Command(hostTime: mach_absolute_time(), collision: intensity)
-        queue.async { [playback] in playback.submit(cmd) }
+        #endif
     }
 
     func stop() {

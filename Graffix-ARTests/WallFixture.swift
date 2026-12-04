@@ -2,12 +2,27 @@ import Metal
 import XCTest
 @testable import Graffix_AR
 
+extension DirtySurfaceTextureStore {
+    /// Synthetic single-revision steps used by the tile-validation fixtures.
+    func apply(_ frame: CanvasSurfaceF, fullResync: () throws -> CanvasSurfaceF) throws {
+        try apply(frame, baseRevision: frame.revision == 0 ? 0 : frame.revision - 1, fullResync: fullResync)
+    }
+}
+
 enum WallFixture {
     static let base = LayerF(id: 1, role: .base, finish: .matte, visible: true)
     static let uvLayer = LayerF(id: 2, role: .tag, finish: .uvNight, visible: true)
     static let day = computeLightingState(ambientLux: 1000, sunElevationMdeg: 6000)
     static let dusk = computeLightingState(ambientLux: 500, sunElevationMdeg: 0)
     static let night = computeLightingState(ambientLux: 0, sunElevationMdeg: -6000)
+
+    static func input(u: Float = 0, v: Float = 0) -> FrameInputF {
+        let origin = Vec3F(x: u, y: v, z: 0.2)
+        return FrameInputF(cameraPosition: origin, rayOrigin: origin, rayDir: .init(x: 0, y: 0, z: -1),
+                           planeUpserts: [], planeRemovals: [], lidarCenterDepthM: nil, tracking: .normal,
+                           spraying: false, dtSeconds: 0, pressureBps: 10_000, tiltMdeg: 0, material: .concrete,
+                           cap: .skinny, finish: .matte, layerId: 1, ambientLux: 1000, sunElevationMdeg: 6000)
+    }
 
     static func view(_ w: UInt32 = 64, _ h: UInt32 = 64) -> WallViewF {
         let basis = CanvasFrameF(origin: .init(x: 0, y: 0, z: 0), axisU: .init(x: 1, y: 0, z: 0),

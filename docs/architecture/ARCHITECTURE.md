@@ -26,7 +26,9 @@
 2. 層ごとに色と表面の2枚を持つ。各 dirty rectangle は半開区間 `[x,x+w)×[y,y+h)`、左上原点、行は +v から −v、列は +u。正の幅・高さ、矩形をテクスチャ内にクリップ。両方とも行優先・密に並べてストライド `4*w`、正確に `4*w*h` B ずつ。B は幅高さを拡幅検査してから乗じる。
 3. 色は線形 RGB の premultiplied RGBA8（`r,g,b≤a`、無色透明は全0）。入力色を sRGB から線形に直して塗り重ね、量子化は最近接・半端切上げ。補助面は `rgba8Unorm`。R=wetness、G=metallic/gloss、B=emissive intensity、A=UV Night-Only mask、各0…255。ここでの A は材質の指定であり被覆率は色面の alpha から読む。湿りは u32 の `FrameOutputF.canvas_ms` で減る。[塗膜の係数](../specs/SPEC-01-spray-and-ink-physics.md)
 4. 同じ tick の塗り・乾燥で変わった画素の和集合を層・64 px角タイルごとの最小外接矩形にする。画素または層構成が変わればセッション全体の `revision:u64` を1進め、その世代の `DirtyPatchF.revision` を揃える。乾燥だけでも R が変われば進む。変化なしは空列・同じ revision。undo/redo・消去は新旧の領域を含める。可視性や並びだけの変更も層リストと同じ revision でコミットする。u64 上限ではセッション snapshot を保存して新セッションを開始、同一 session 内で wrap しない。
-5. B は編集間の dirty rectangle をタイル単位で併合し、次の tick で塗り・乾燥分と合わせて最終画素を返す。FrameOutputF の `base_revision` は直前に成功した tick の世代（初回0）。D は受信済み世代が base_revision に一致すれば、最終 revision の全矩形・両面・層リストを検査して一括適用する。古いフレームは frame_id で破棄する。base_revision の不一致、view の変更、`reset_surface`（途中の寸法変更を含む）、セッション再接続は full_patches() の全層 snapshot で再構築。部分適用の失敗時も再同期する。乾燥が終わった静止画でテクスチャを送り直さない。環境光・視点が変われば GPU uniform だけを更新する。
+5. B は編集間の dirty rectangle をタイル単位で併合し、次の tick で塗り・乾燥分と合わせて最終画素を返す。FrameOutputF の `base_revision` は直前に成功した tick の世代（初回0）。D は受信済み世代が `base_revision…revision` の範囲なら、最終 revision の全矩形・両面・層リストを検査して一括適用する。区間途中の全層 snapshot を先に受け取っていても、併合済みの差分で最終画素が揃う。古いフレームは frame_id で破棄する。フレームの取りこぼし、受信済み世代より先の base_revision、view の変更、`reset_surface`（途中の寸法変更を含む）、セッション再接続は full_patches() の全層 snapshot で再構築する。部分適用の失敗時も再同期する。乾燥が終わった静止画でテクスチャを送り直さない。環境光・視点が変われば GPU uniform だけを更新する。
+
+Virtual Street Wall の画面入力と Wall Renderer は u・v ともに −1…1 m の表示範囲を共有する。左上は (−1, +1) m。塗膜の `WallViewF` が広がってもタイルをこの範囲内の実座標に置き、同じ座標をタップしたときの表示位置を保つ。表示範囲を指定しない AR の壁メッシュでは `WallViewF` の全域を使う。
 
 ### メモリと乾燥転送の上限
 
