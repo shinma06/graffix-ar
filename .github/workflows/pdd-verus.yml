@@ -27,6 +27,8 @@ jobs:
           key: pdd-verus-archives-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/pdd/verus-toolchain.json', 'scripts/pdd/pdd-install-verus.sh') }}
       - name: Check architecture and pinned gate sources
         run: python3 scripts/check-architecture.py
+      - name: Exercise architecture guard
+        run: python3 scripts/check-architecture.py --self-test
       - name: Exercise proof checker
         run: python3 scripts/pdd/pdd-check.py --self-test
       - name: Check proof sources, lockfile and kernel boundaries

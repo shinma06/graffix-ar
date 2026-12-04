@@ -1,6 +1,6 @@
 import XCTest
 
-/// フェーズ 1.5 の作品詳細（シーンシミュレーション・タイムラプス）の UI テスト。
+/// 作品詳細（シーンシミュレーション・タイムラプス）の UI テスト。
 /// AR は Simulator で動かないので、決定的な保存作品をシードして
 /// 「作品」タブから詳細を開き、操作に応じてプレビューと進捗が変わることを確かめる。
 @MainActor
@@ -80,7 +80,7 @@ final class WorkDetailUITests: XCTestCase {
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertTrue(play.exists)
         XCTAssertFalse(app.staticTexts["workDetail.timelapse.legacyNote"].exists,
-                       "記録時刻のある v3 作品には旧形式の注記を出さない")
+                       "記録時刻のある作品には旧形式の注記を出さない")
 
         // 初期表示は最終フレーム（完成画像）。
         let initial = progress(status)

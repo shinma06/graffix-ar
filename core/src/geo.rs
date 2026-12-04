@@ -25,7 +25,7 @@ pub enum MapSpotKindF {
     LegalWall,
     /// One of the user's own saved works.
     WorkMine,
-    /// Another user's work (served by the phase-2 works index).
+    /// Another user's work.
     WorkOther,
 }
 

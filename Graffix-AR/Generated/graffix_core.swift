@@ -681,8 +681,7 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func renderLiveCanvas()  -> LiveCanvasImageF?
     
     /**
-     * Serialize the canvas (GFXC v3, with stroke timing). Upload-ready for
-     * later phases.
+     * Serialize the canvas with stroke timing.
      */
     func serializeCanvas()  -> Data
     
@@ -931,8 +930,7 @@ open func renderLiveCanvas() -> LiveCanvasImageF?  {
 }
     
     /**
-     * Serialize the canvas (GFXC v3, with stroke timing). Upload-ready for
-     * later phases.
+     * Serialize the canvas with stroke timing.
      */
 open func serializeCanvas() -> Data  {
     return try!  FfiConverterData.lift(try! rustCall() {
@@ -1177,7 +1175,7 @@ open class SavedWork: SavedWorkProtocol, @unchecked Sendable {
         return try! rustCall { uniffi_graffix_core_fn_clone_savedwork(self.handle, $0) }
     }
     /**
-     * Decode a saved work (GFXC v1–v3).
+     * Decode a saved work.
      */
 public convenience init(bytes: Data)throws  {
     let handle =
@@ -1617,7 +1615,7 @@ public func FfiConverterTypeTimelapseReplay_lower(_ value: TimelapseReplay) -> U
 
 /**
  * Orthonormal frame the canvas coordinates live in. Strokes are stored
- * relative to this frame so a saved work can be re-anchored later (phase 2+)
+ * relative to this frame so a saved work can be re-anchored later
  * by supplying a new world pose for the same wall.
  */
 public struct CanvasFrameF: Equatable, Hashable {
@@ -1810,7 +1808,7 @@ public func FfiConverterTypeColorF_lower(_ value: ColorF) -> RustBuffer {
 
 
 /**
- * One spray stamp (v2): an ellipse at (u, v) in wall-local meters with a
+ * One spray stamp: an ellipse at (u, v) in wall-local meters with a
  * density gradient toward the near side.
  */
 public struct DabF: Equatable, Hashable {
@@ -2736,7 +2734,7 @@ public struct SavedWorkInfoF: Equatable, Hashable {
     public var heightM: Float
     public var timelapseDurationMs: UInt32
     /**
-     * Timelapse uses recorded timing (v3). False = synthesized from order.
+     * Timelapse uses recorded timing. False = synthesized from order.
      */
     public var hasRecordedTiming: Bool
 
@@ -2747,7 +2745,7 @@ public struct SavedWorkInfoF: Equatable, Hashable {
          * Painted area, meters (0 when empty).
          */widthM: Float, heightM: Float, timelapseDurationMs: UInt32, 
         /**
-         * Timelapse uses recorded timing (v3). False = synthesized from order.
+         * Timelapse uses recorded timing. False = synthesized from order.
          */hasRecordedTiming: Bool) {
         self.createdUnixTime = createdUnixTime
         self.strokeCount = strokeCount
@@ -3920,7 +3918,7 @@ public enum MapSpotKindF: Equatable, Hashable {
      */
     case workMine
     /**
-     * Another user's work (served by the phase-2 works index).
+     * Another user's work.
      */
     case workOther
 
@@ -5376,7 +5374,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_graffix_core_checksum_method_engine_render_live_canvas() != 9249) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_graffix_core_checksum_method_engine_serialize_canvas() != 55633) {
+    if (uniffi_graffix_core_checksum_method_engine_serialize_canvas() != 56280) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_graffix_core_checksum_method_engine_set_cap() != 49358) {
@@ -5439,7 +5437,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_graffix_core_checksum_constructor_engine_new() != 14120) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_graffix_core_checksum_constructor_savedwork_new() != 37680) {
+    if (uniffi_graffix_core_checksum_constructor_savedwork_new() != 22953) {
         return InitializationResult.apiChecksumMismatch
     }
 

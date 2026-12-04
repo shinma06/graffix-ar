@@ -1,19 +1,15 @@
-# ADR-001　壁の再発見に二段階のアンカーを使う
+# ADR-001　世界の壁を二段階で再発見する
 
-**採用** · 承認: オーナー一任（2026-12-04） · W0 設計 · D1・D2。[Phase 2 の比較資料](../../design/phase2.md)
+承認: オーナー一任（2026-12-05 ゼロベース SSOT 方針）
 
 ## 背景
 
-壁ローカルの筆跡は同一でも、セッションごとに世界座標は変わる。地域を限定できず、位置と方位だけで別の壁を同定すると誤配置する。
+同じ物理壁でもセッションごとに平面 ID と世界座標は変わる。作者が許諾を得た壁を、測位サービスの対象地域に左右されず再訪できる必要がある。
 
 ## 決定
 
-Tier A を基準とし、保存した位置・方位から候補を提示、検出垂直面へスナップし利用者が微調整する。Tier B は利用可能性とローカライズ状態を検査し、同じ WallAnchor を使って表示を昇格する。切替時は利用者の確定済み補正を保つ。
+Tier A を全地域の入口とする。位置・任意の方位から候補を示し、利用者が垂直面を選び、壁面上の平行移動と回転を確定する。位置拒否時も手動で面を選べる。Tier B は ARGeoTrackingConfiguration の対応・現地 availability・位置許可が揃い、屋外で localized、accuracy が medium/high のときだけ使用する。追跡喪失時は噴射を止め、同じ WorkId の Tier A の補正に戻る。非同期応答は session と WorkId を照合する。
 
-## 比較と代償
+## 影響と確認
 
-ARWorldMap 配布には環境データと再ローカライズが要る。Google VPS / Cloud Anchors はカメラデータとサービス依存を増やすため、このリリースでは使わない。
-
-## 受入と再検討条件
-
-地域非対応・追跡喪失を模擬して A に戻ることを検査。屋外の二端末で向きとずれを記録するまで精度は未測定。 [実装契約](../../specs/SPEC-05-geo-anchor-and-external-links.md)
+永続データは SpotId、緯経度 E7、任意の高度 mm・方位 cdeg、壁上の補正 mm と回転 cdeg。Virtual Street Wall は同じ壁ローカル座標の plane を生成し、センサー以降を共用する。地域ごとの測位誤差は残る。測位不可・追跡喪失・再調整を Simulator で、再訪時のずれを屋外実機で測る。[SPEC-05](../../specs/SPEC-05-street-map-and-media-links.md)・[Apple の地理追跡](https://developer.apple.com/documentation/arkit/argeotrackingconfiguration)
