@@ -184,7 +184,7 @@ fn drawing(e: &Edition, created_at_ms: u64) -> Drawing {
     }
     doc
 }
-pub fn catalog() -> Vec<Piece> {
+pub fn catalog(first_run_ms: Option<u64>) -> Vec<Piece> {
     EDITIONS
         .iter()
         .enumerate()
@@ -193,8 +193,9 @@ pub fn catalog() -> Vec<Piece> {
             let creator_id = CreatorId::try_from(format!("{}-studio", e.city)).unwrap();
             let spot_id = SpotId::try_from(format!("{}-wall", e.city)).unwrap();
             let drop_id = DropId::try_from(format!("{}-session", e.city)).unwrap();
-            let start_ms = 1_796_083_200_000 + i as u64 * 86_400_000;
-            let created = start_ms - 86_400_000;
+            // Stores seeded by older builds retain the published windows and receipts.
+            let start_ms = first_run_ms.unwrap_or(1_796_083_200_000 + i as u64 * 86_400_000);
+            let created = first_run_ms.unwrap_or_else(|| start_ms.saturating_sub(86_400_000));
             let reward_id = RewardId::try_from([0, 32, 1, 33][i]).unwrap();
             let [r, g, b] = e.accent;
             Piece {
@@ -211,6 +212,10 @@ pub fn catalog() -> Vec<Piece> {
                     ][i],
                     drop_id: Some(drop_id.clone()),
                     updated_at_ms: created,
+                    heart_count: 0,
+                    fire_count: 0,
+                    reacted_heart: false,
+                    reacted_fire: false,
                 },
                 artist: e.artist.into(),
                 drawing: drawing(e, created),
@@ -238,7 +243,7 @@ pub fn catalog() -> Vec<Piece> {
                     work_id,
                     spot_id,
                     start_ms,
-                    end_ms: start_ms + 28 * 86_400_000,
+                    end_ms: start_ms.saturating_add(28 * 86_400_000),
                     radius_m: 50,
                     reward: RewardF {
                         id: reward_id,

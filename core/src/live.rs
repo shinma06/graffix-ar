@@ -21,7 +21,9 @@ const DRY_TILES: usize = 128;
 const TILE_STORAGE: usize = PIXELS * (4 + 4 + 1 + 4) + 512;
 const PATCH_STORAGE: usize = PIXELS * 8 + 128;
 pub(crate) type Key = (LayerId, u32, u32);
-pub(crate) type Region = (Key, DirtyRect);
+pub(crate) type Regions = BTreeMap<Key, DirtyRect>;
+// Conservative per-entry allowance including B-tree nodes.
+pub(crate) const REGION_STORAGE: usize = 96;
 type Tiles = BTreeMap<Key, Tile>;
 
 #[derive(Clone)]
@@ -92,6 +94,16 @@ impl DirtyRect {
             height,
             ..self
         })
+    }
+    fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).max(other.x + other.width) - x,
+            height: (self.y + self.height).max(other.y + other.height) - y,
+        }
     }
     fn whole(key: Key, view: View) -> Self {
         Self {
@@ -268,19 +280,24 @@ impl LiveRaster {
     pub fn storage(&self) -> usize {
         self.tiles.len() * TILE_STORAGE
     }
+    pub fn snapshot_storage(&self) -> usize {
+        self.tiles.len() * (TILE_STORAGE + PATCH_STORAGE)
+    }
+    #[cfg(test)]
     pub fn update(
         &mut self,
         doc: &Drawing,
         action: Update,
         external: usize,
     ) -> Result<Vec<DirtyPatchF>, CoreError> {
-        let dirty = self.update_regions(doc, action, external)?;
+        let dirty = self.update_regions(doc, action, external, &Regions::new())?;
         Ok(self.patches(&dirty))
     }
-    pub fn patches(&self, dirty: &[Region]) -> Vec<DirtyPatchF> {
+    pub fn patches(&self, dirty: &Regions) -> Vec<DirtyPatchF> {
         dirty
             .iter()
-            .map(|&(k, r)| patch(k, self.tiles.get(&k), r, self.revision))
+            .filter(|(k, _)| self.layers.iter().any(|l| l.id == k.0))
+            .map(|(&k, &r)| patch(k, self.tiles.get(&k), r, self.revision))
             .collect()
     }
     pub fn update_regions(
@@ -288,7 +305,8 @@ impl LiveRaster {
         doc: &Drawing,
         action: Update,
         external: usize,
-    ) -> Result<Vec<Region>, CoreError> {
+        pending: &Regions,
+    ) -> Result<Regions, CoreError> {
         let bounds = match action {
             Update::Rebuild => doc.bounds(),
             Update::Append { stroke, from } => doc.strokes[stroke].marks[from..]
@@ -348,7 +366,7 @@ impl LiveRaster {
                 cursor = Some(k)
             }
         }
-        let mut dirty = Vec::new();
+        let mut dirty = Regions::new();
         if let Some(v) = view {
             let resized = self.view != view;
             for (&k, t) in &stage.changed {
@@ -358,14 +376,14 @@ impl LiveRaster {
                     difference(k, v, self.tiles.get(&k), Some(t))
                 };
                 if let Some(r) = r {
-                    dirty.push((k, r))
+                    dirty.insert(k, r);
                 }
             }
             if rebuild && !resized {
                 for (&k, t) in &self.tiles {
-                    if !stage.changed.contains_key(&k) && doc.layers.iter().any(|l| l.id == k.0) {
+                    if !stage.changed.contains_key(&k) {
                         if let Some(r) = difference(k, v, Some(t), None) {
-                            dirty.push((k, r))
+                            dirty.insert(k, r);
                         }
                     }
                 }
@@ -376,11 +394,22 @@ impl LiveRaster {
         } else {
             self.revision
         };
+        if view == self.view {
+            for (&key, &rect) in pending {
+                dirty
+                    .entry(key)
+                    .and_modify(|r| *r = r.union(rect))
+                    .or_insert(rect);
+            }
+        }
         let patch_bytes: usize = dirty
-            .iter()
-            .map(|(_, r)| r.width as usize * r.height as usize * 8 + 128)
+            .values()
+            .map(|r| r.width as usize * r.height as usize * 8 + 128)
             .sum();
-        if external + stage.count * TILE_STORAGE + patch_bytes > CPU_LIMIT {
+        let output_bytes = patch_bytes.max(stage.count * PATCH_STORAGE);
+        if external + stage.count * TILE_STORAGE + output_bytes + dirty.len() * REGION_STORAGE
+            > CPU_LIMIT
+        {
             return Err(CoreError::CapacityReached);
         }
         let mut changed = stage.changed;
@@ -418,6 +447,25 @@ impl LiveRaster {
             ..Self::default()
         }
     }
+    fn stage_replay(
+        &self,
+        doc: &Drawing,
+        order: &[Event],
+        now: u32,
+        external: usize,
+    ) -> Result<Staging<'_>, CoreError> {
+        if external + self.storage() > CPU_LIMIT {
+            return Err(CoreError::CapacityReached);
+        }
+        let mut stage = Staging::new(&self.tiles, false, external, now);
+        if let Some(view) = self.view {
+            for e in order {
+                let s = &doc.strokes[e.stroke];
+                stage.stamp(view, *doc.layer(s.layer_id)?, s, &s.marks[e.mark])?;
+            }
+        }
+        Ok(stage)
+    }
     pub fn replay_marks(
         &mut self,
         doc: &Drawing,
@@ -425,19 +473,40 @@ impl LiveRaster {
         now: u32,
         external: usize,
     ) -> Result<(), CoreError> {
-        if external + self.storage() > CPU_LIMIT {
-            return Err(CoreError::CapacityReached);
-        }
-        let mut stage = Staging::new(&self.tiles, false, external, now);
-        if let Some(v) = self.view {
-            for e in order {
-                let s = &doc.strokes[e.stroke];
-                stage.stamp(v, *doc.layer(s.layer_id)?, s, &s.marks[e.mark])?;
+        let changed = self.stage_replay(doc, order, now, external)?.changed;
+        self.tiles.extend(changed);
+        Ok(())
+    }
+    pub fn rewind_replay(&mut self) {
+        self.tiles.clear();
+    }
+    /// Forward wall replay updates both planes at the requested canvas time.
+    /// Only touched tiles and previously wet tiles can differ from the last frame.
+    pub fn replay_step(
+        &mut self,
+        doc: &Drawing,
+        events: &[Event],
+        now: u32,
+        external: usize,
+    ) -> Result<Vec<DirtyPatchF>, CoreError> {
+        let Some(view) = self.view else {
+            return Ok(vec![]);
+        };
+        let mut stage = self.stage_replay(doc, events, now, external)?;
+        for (&key, tile) in &self.tiles {
+            if tile.wet {
+                stage.tile(key)?.dry(now);
             }
         }
-        let mut changed = stage.changed;
-        self.tiles.append(&mut changed);
-        Ok(())
+        let mut dirty = Regions::new();
+        for (&key, tile) in &stage.changed {
+            if let Some(r) = difference(key, view, self.tiles.get(&key), Some(tile)) {
+                dirty.insert(key, r);
+            }
+        }
+        let changed = stage.changed;
+        self.tiles.extend(changed);
+        Ok(self.patches(&dirty))
     }
     pub fn sample(
         &self,
@@ -477,7 +546,7 @@ impl LiveRaster {
         frame: CanvasFrameF,
         external: usize,
     ) -> Result<CanvasSurfaceF, CoreError> {
-        if self.tiles.len() * (TILE_STORAGE + PATCH_STORAGE) + external > CPU_LIMIT {
+        if self.snapshot_storage() + external > CPU_LIMIT {
             return Err(CoreError::CapacityReached);
         }
         let patches = self.view.map_or_else(Vec::new, |v| {

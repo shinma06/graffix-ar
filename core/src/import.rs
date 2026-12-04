@@ -76,10 +76,14 @@ pub fn import_installed_canvas(
             let origin = vector(&mut r)?;
             let u = vector(&mut r)?;
             let v = vector(&mut r)?;
-            let n = u.cross(v).normalized();
-            if n.len() < 0.5 {
+            const TOLERANCE: f32 = 0.001;
+            if (u.len() - 1.).abs() > TOLERANCE
+                || (v.len() - 1.).abs() > TOLERANCE
+                || u.dot(v).abs() > TOLERANCE
+            {
                 return Err(corrupt("source axes"));
             }
+            let n = u.cross(v).normalized();
             Some(CanvasFrameF {
                 origin: origin.into(),
                 axis_u: u.into(),
@@ -257,6 +261,30 @@ mod tests {
         }
         bytes.extend(serialize::crc32(&bytes).to_le_bytes());
         bytes
+    }
+    #[test]
+    fn legacy_frame_requires_orthonormal_finite_axes() {
+        for (u, v, valid) in [
+            ([1., 0., 0.], [0., 0.9999, 0.], true),
+            ([1e30, 0., 0.], [0., 1e30, 0.], false),
+            ([3., 0., 0.], [1., 0.001, 0.], false),
+            ([1., 0., 0.], [0.6, 0.8, 0.], false),
+            ([f32::NAN, 0., 0.], [0., 1., 0.], false),
+        ] {
+            let mut bytes = installed(3, 0.);
+            bytes.truncate(bytes.len() - 4);
+            bytes[16] = 1;
+            bytes.splice(
+                20..20,
+                [0.; 3]
+                    .into_iter()
+                    .chain(u)
+                    .chain(v)
+                    .flat_map(f32::to_le_bytes),
+            );
+            bytes.extend(serialize::crc32(&bytes).to_le_bytes());
+            assert_eq!(import_installed_canvas(bytes, String::new()).is_ok(), valid);
+        }
     }
     #[test]
     fn imported_dab_preserves_the_installed_footprint_and_center_opacity() {
