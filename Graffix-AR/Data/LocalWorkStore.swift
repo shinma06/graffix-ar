@@ -37,37 +37,67 @@ final class LocalWorkStore {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    init(fileManager: FileManager = .default, directory: URL? = nil) {
-        let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        worksDir = directory ?? docs.appendingPathComponent("works", isDirectory: true)
+    private struct Index: Sendable {
+        let directory: URL
+        var works: [LocalWorkRecord] = []
+        var files: [String: URL] = [:]
+    }
+
+    private init(index: Index) {
+        worksDir = index.directory
+        works = index.works
+        recordFiles = index.files
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    }
+
+    convenience init(fileManager: FileManager = .default, directory: URL? = nil) {
+        self.init(index: Self.prepare(directory: directory, fileManager: fileManager))
+    }
+
+    @concurrent static func open(directory: URL? = nil) async -> LocalWorkStore {
+        let index = prepare(directory: directory, fileManager: .default)
+        return await LocalWorkStore(index: index)
+    }
+
+    nonisolated private static func prepare(directory: URL?, fileManager: FileManager) -> Index {
+        let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        var worksDir = directory ?? docs.appendingPathComponent("works", isDirectory: true)
         #if DEBUG
         if directory == nil, let fixtureDir = UITestWorkFixtures.seedIfRequested(
-            documents: docs, fileManager: fileManager, encoder: encoder) {
+            documents: docs, fileManager: fileManager, encoder: JSONEncoder()) {
             worksDir = fixtureDir
         }
         #endif
         try? fileManager.createDirectory(at: worksDir, withIntermediateDirectories: true)
-        reload()
+        return scan(worksDir)
     }
 
     func reload() {
+        let index = Self.scan(worksDir)
+        works = index.works
+        recordFiles = index.files
+    }
+
+    nonisolated private static func scan(_ directory: URL) -> Index {
         let urls = (try? FileManager.default.contentsOfDirectory(
-            at: worksDir,
+            at: directory,
             includingPropertiesForKeys: nil
         )) ?? []
-        recordFiles.removeAll()
-        works = urls.filter { $0.pathExtension == "json" }.compactMap { file in
+        var index = Index(directory: directory)
+        let decoder = JSONDecoder()
+        for file in urls where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file),
                   var record = try? decoder.decode(LocalWorkRecord.self, from: data),
-                  file.deletingPathExtension().lastPathComponent == record.id else { return nil }
+                  file.deletingPathExtension().lastPathComponent == record.id else { continue }
             if record.canonical != true {
                 record.id = Self.importID(for: record.id)
             }
-            guard recordFiles[record.id] == nil else { return nil }
-            recordFiles[record.id] = file
-            return record
-        }.sorted { $0.createdAt > $1.createdAt }
+            guard index.files[record.id] == nil else { continue }
+            index.files[record.id] = file
+            index.works.append(record)
+        }
+        index.works.sort { $0.createdAt > $1.createdAt }
+        return index
     }
 
     /// キャンバスを GFXC バイト列として保存し、レコードを返す。
@@ -134,7 +164,7 @@ final class LocalWorkStore {
         return (bytes, receipt.recorded)
     }
 
-    private static func importID(for sourceID: String) -> String {
+    nonisolated private static func importID(for sourceID: String) -> String {
         if let uuid = UUID(uuidString: sourceID) { return uuid.uuidString.lowercased() }
         var bytes = Array(SHA256.hash(data: Data(sourceID.utf8)).prefix(16))
         bytes[6] = bytes[6] & 0x0f | 0x80

@@ -28,6 +28,13 @@ pub fn supported_spray_colors() -> Vec<SprayColorValueF> {
 }
 
 #[uniffi::export]
+/// Number of drips from one stationary, full-flow sample on a fresh cell.
+/// The distance indicator previews the same cell update that emits the marks.
+pub fn preview_full_flow_drips(distance_mm: u32) -> u8 {
+    spray::spray_drip_step(0, 10_000, distance_mm, 0).count
+}
+
+#[uniffi::export]
 pub fn preview_flare_cone(cap: SprayCapF, distance_mm: u32, tilt_mdeg: i32) -> FlareConeF {
     let c = spray::spray_flare_cone(distance_mm, tilt_mdeg, cap as u8);
     FlareConeF {

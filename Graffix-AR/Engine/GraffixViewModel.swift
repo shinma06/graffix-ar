@@ -40,6 +40,12 @@ final class GraffixViewModel {
     private(set) var canRedo = false
     /// Can-shake level 0..1 reported by the core (real mode's かすれ meter).
     private(set) var shakeLevel: Float = 0
+    private(set) var flare: FlareConeF?
+    private(set) var projectedFlare: [CGPoint] = []
+    private(set) var tiltDegrees = 0
+    private(set) var trackingWall = false
+    private(set) var layers: [LayerF] = []
+    private(set) var selectedLayerID: LayerId?
 
     var sprayMode: SprayModeF = .casual {
         didSet {
@@ -98,6 +104,16 @@ final class GraffixViewModel {
         self.renderer = renderer
     }
 
+    func updatePose(tracking: TrackingStateF, tilt: Int32) {
+        let lostWall = trackingWall && tracking != .normal
+        trackingWall = tracking == .normal
+        tiltDegrees = Int(tilt / 1000)
+        if lostWall {
+            spraying = false
+            unlock()
+        }
+    }
+
     // MARK: - Status text
 
     var statusText: String {
@@ -128,6 +144,9 @@ final class GraffixViewModel {
         lidarFused = out.distanceLidarFused
         strokeActive = out.strokeActive
         shakeLevel = out.spray.shakeLevel
+        flare = out.flareCone
+        layers = out.layers
+        selectedLayerID = out.selectedLayerId
         wallCount = engine.wallCount()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
@@ -135,6 +154,7 @@ final class GraffixViewModel {
             feedback.apply(out.audio, sharpness: out.spray.density)
         }
         renderer?.update(out, engine: engine)
+        projectedFlare = renderer?.projectedFlare(out) ?? []
     }
 
     private func renderCanvas() {
@@ -198,6 +218,7 @@ final class GraffixViewModel {
 final class SprayInput: Sendable {
     struct Snapshot: Sendable {
         var pressed = false
+        var pressureBps: UInt16 = 10_000
         var generation: UInt64 = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: Snapshot())
@@ -214,5 +235,6 @@ final class SprayInput: Sendable {
     }
 
     var snapshot: Snapshot { state.withLock { $0 } }
+    func setPressure(_ bps: UInt16) { state.withLock { $0.pressureBps = bps } }
     var value: Bool { snapshot.pressed }
 }

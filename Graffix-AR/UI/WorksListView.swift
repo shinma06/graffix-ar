@@ -36,7 +36,7 @@ struct WorksListView: View {
                     ContentUnavailableView(
                         "まだ作品がありません",
                         systemImage: "paintbrush.pointed",
-                        description: Text("「描く」タブで描いて保存すると、ここに並びます")
+                        description: Text("Spray で原稿を保存すると、ここに並びます")
                     )
                 }
             }

@@ -376,6 +376,38 @@ struct StreetExperienceTests {
         #expect(FileManager.default.fileExists(atPath: photo.url.path))
     }
 
+    @Test func previewCreditsPreserveOriginalReelAndItsEncoding() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = try #require(UIGraphicsImageRenderer(size: CGSize(width: 54, height: 96), format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 54, height: 96))
+        }.cgImage)
+        var frames = 0
+        let source = StreetCaptureService { frames += 1; return image }
+        let recording = Task { try await source.recordReel() }
+        defer { recording.cancel() }
+        try await until { frames >= 3 }
+        source.reel.stop()
+        let raw = try await recording.value
+        defer { try? raw.discard() }
+        let bare = try await StreetCaptureService.credit(raw: raw, with: nil)
+        #expect(bare.id == raw.id)
+        let rendered = try await StreetCaptureService.credit(raw: raw, with: .init(creator: "作者", track: "曲名", includesTrack: false))
+        defer { try? rendered.discard() }
+        let asset = AVURLAsset(url: rendered.url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let description = try #require(try await track.load(.formatDescriptions).first)
+        #expect(CMFormatDescriptionGetMediaSubType(description) == kCMVideoCodecType_H264)
+        #expect(try await track.load(.naturalSize) == CGSize(width: 1080, height: 1920))
+        #expect(try await track.load(.nominalFrameRate) == 30)
+        let before = try await AVAssetImageGenerator(asset: AVURLAsset(url: raw.url)).image(at: .zero).image
+        let after = try await AVAssetImageGenerator(asset: asset).image(at: .zero).image
+        let mark = CGPoint(x: 38, y: 48)
+        #expect(try pixel(before, at: mark).min()! > 200)
+        #expect(try pixel(after, at: mark).max()! < 80)
+    }
+
     @Test func reelStopsAtThirtySeconds() async throws {
         let image = try #require(UIGraphicsImageRenderer(size: CGSize(width: 32, height: 32)).image { context in
             UIColor.blue.setFill()

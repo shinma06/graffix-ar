@@ -157,6 +157,7 @@ private actor StreetCatalog {
 final class StreetAppStore {
     let works: LocalWorkStore
     let location: LocationDropAdapter
+    let nowMs: @Sendable () -> UInt64
     let timelapse = TimelapseExportModel()
     private let catalog: StreetCatalog
     private let preferences: UserDefaults
@@ -181,6 +182,7 @@ final class StreetAppStore {
         locker = LockerF(collectorId: collector, items: [])
         self.works = works
         self.location = location
+        self.nowMs = nowMs
         self.preferences = preferences
         followed = Set(preferences.stringArray(forKey: "street.following") ?? [])
     }
@@ -189,9 +191,10 @@ final class StreetAppStore {
         try StreetRepository.withCatalogLinks(store: store, links: links)
     }
 
-    static func open(works: LocalWorkStore = LocalWorkStore(), links: [CatalogLinkF] = []) async throws -> StreetAppStore {
+    static func open(works: LocalWorkStore? = nil, links: [CatalogLinkF] = []) async throws -> StreetAppStore {
         let repository = try await repository(store: LocalStreetStore(), links: links)
-        let store = StreetAppStore(repository: repository, works: works, location: LocationDropAdapter(),
+        let drafts = if let works { works } else { await LocalWorkStore.open() }
+        let store = StreetAppStore(repository: repository, works: drafts, location: LocationDropAdapter(),
                                    preferences: .standard, nowMs: { UInt64(Date.now.timeIntervalSince1970 * 1000) })
         try await store.load()
         return store
@@ -200,7 +203,7 @@ final class StreetAppStore {
     #if DEBUG && targetEnvironment(simulator)
     /// 位置・時計を注入する場合は、作品、収集記録、フォロー、購読設定も専用領域に分ける。
     static func openSimulation(name: UUID, nowMs: (@Sendable () -> UInt64)? = nil,
-                               links: [CatalogLinkF] = []) async throws -> StreetAppStore {
+                               links: [CatalogLinkF] = [], works: LocalWorkStore? = nil) async throws -> StreetAppStore {
         let directory = URL.applicationSupportDirectory.appending(path: "StreetSimulation").appending(path: name.uuidString)
         guard let defaults = UserDefaults(suiteName: "Graffix.StreetSimulation." + name.uuidString) else {
             throw CoreError.Conflict
@@ -213,7 +216,8 @@ final class StreetAppStore {
             let opening = try await showcaseOpening(in: repo)
             clock = { opening }
         }
-        let store = StreetAppStore(repository: repo, works: LocalWorkStore(directory: directory.appending(path: "works")),
+        let drafts = if let works { works } else { await LocalWorkStore.open(directory: directory.appending(path: "works")) }
+        let store = StreetAppStore(repository: repo, works: drafts,
                                    location: .simulation(), preferences: defaults, nowMs: clock)
         try await store.load()
         return store
@@ -273,6 +277,10 @@ final class StreetAppStore {
 
     func profile(id: CreatorId) async throws -> ProfileF {
         try await catalog.read { try $0.profile(id: id) }
+    }
+
+    func drop(id: DropId) async throws -> WallDropF {
+        try await catalog.read { try $0.dropDetails(id: id) }
     }
 
     func mapSpots(_ filter: StreetMapFilter) -> [SpotF] {

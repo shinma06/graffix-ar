@@ -58,6 +58,32 @@ enum VirtualLayerEdit: Sendable {
     case undo, redo, clear
 }
 
+extension Engine {
+    func applyLayerEdit(_ operation: VirtualLayerEdit) throws {
+        switch operation {
+        case let .add(role, finish):
+            _ = try addLayer(role: role, finish: finish)
+        case let .select(id):
+            try selectLayer(id: id)
+        case let .finish(finish):
+            let layers = layers()
+            let selected = selectedLayer()
+            if let layer = layers.first(where: { $0.id == selected && $0.finish == finish })
+                ?? layers.last(where: { $0.finish == finish }) {
+                try selectLayer(id: layer.id)
+            } else {
+                _ = try addLayer(role: .accent, finish: finish)
+            }
+        case let .remove(id): try removeLayer(id: id)
+        case let .visible(id, visible): try setLayerVisible(id: id, visible: visible)
+        case let .move(id, index): try moveLayer(id: id, index: index)
+        case .undo: _ = try undo()
+        case .redo: _ = try redo()
+        case .clear: try clear()
+        }
+    }
+}
+
 /// 入力、層選択、tick、保存を同じ直列 executor で扱う。
 private actor VirtualWall {
     let engine = Engine()
@@ -71,26 +97,7 @@ private actor VirtualWall {
 
     func edit(_ operation: VirtualLayerEdit, can: VirtualCanInput) throws -> (layers: [LayerF], selected: LayerId?) {
         if !locked { try lock(using: frameInput(can, dt: 0)) }
-        switch operation {
-        case let .add(role, finish):
-            _ = try engine.addLayer(role: role, finish: finish)
-        case let .select(id):
-            try engine.selectLayer(id: id)
-        case let .finish(finish):
-            let selected = engine.selectedLayer()
-            if let layer = layers.first(where: { $0.id == selected && $0.finish == finish })
-                ?? layers.last(where: { $0.finish == finish }) {
-                try engine.selectLayer(id: layer.id)
-            } else {
-                _ = try engine.addLayer(role: .accent, finish: finish)
-            }
-        case let .remove(id): try engine.removeLayer(id: id)
-        case let .visible(id, visible): try engine.setLayerVisible(id: id, visible: visible)
-        case let .move(id, index): try engine.moveLayer(id: id, index: index)
-        case .undo: _ = try engine.undo()
-        case .redo: _ = try engine.redo()
-        case .clear: try engine.clear()
-        }
+        try engine.applyLayerEdit(operation)
         layers = engine.layers()
         return (layers, engine.selectedLayer())
     }
@@ -159,9 +166,13 @@ final class VirtualStreetSession {
     var selectedLayer: LayerId? { selectedLayerId }
     private(set) var flareCone: FlareConeF?
     private(set) var isRunning = false
+    private(set) var shakePercent = 0
+    private(set) var canUndo = false
+    private(set) var canRedo = false
 
     private let wall: VirtualWall
     @ObservationIgnored private var connection: UUID?
+    @ObservationIgnored private var pointer: (point: CGPoint, rect: CGRect)?
     @ObservationIgnored private weak var output: (any SensoryOutputSink)?
 
     init() {
@@ -179,6 +190,12 @@ final class VirtualStreetSession {
     }
 
     func shake() { wall.engine.shake() }
+
+    func aim(at point: CGPoint, in rect: CGRect) {
+        pointer = (point, rect)
+        let inside = rect.contains(point)
+        if can.spraying != inside { can.spraying = inside }
+    }
 
     func shake(impulseBps: UInt16) {
         wall.engine.shakeWithImpulse(impulseBps: impulseBps)
@@ -215,7 +232,8 @@ final class VirtualStreetSession {
         while connection == id {
             try Task.checkCancellation()
             let start = clock.now
-            let input = can
+            var input = can
+            if let pointer { input.aim(at: pointer.point, in: pointer.rect) }
             let (frame, snapshot) = try await wall.tick(
                 input, dt: Float(previous.duration(to: start).secondsValue),
                 previousRevision: revision, previousView: view)
@@ -225,8 +243,14 @@ final class VirtualStreetSession {
                 try surface.present(frame, replacingWith: snapshot)
                 revision = frame.revision
                 view = frame.view
-                flareCone = frame.flareCone
-                selectedLayerId = frame.selectedLayerId
+                if flareCone != frame.flareCone { flareCone = frame.flareCone }
+                if selectedLayerId != frame.selectedLayerId { selectedLayerId = frame.selectedLayerId }
+                if layers != frame.layers { layers = frame.layers }
+                let charge = Int((frame.spray.shakeLevel * 100).rounded())
+                if charge != shakePercent { shakePercent = charge }
+                let undo = wall.engine.canUndo(), redo = wall.engine.canRedo()
+                if canUndo != undo { canUndo = undo }
+                if canRedo != redo { canRedo = redo }
                 if startSensory {
                     sensory.start(onImpulse: { [weak self] in self?.shake(impulseBps: $0) }, onReset: { [weak self] in
                         self?.can.spraying = false

@@ -16,6 +16,17 @@ final class StreetWallSurface: WallSurfaceSink {
         self.wallWindow = wallWindow
     }
 
+    convenience init(wallWindow: WallWindow? = .virtual) throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw WallRenderError.metalUnavailable }
+        try self.init(renderer: PhotorealWallRenderer(device: device), wallWindow: wallWindow)
+    }
+
+    func setEnvironment(material: WallMaterialF, light: StreetLightingPreset, opacity: UInt16) {
+        appearance.wallStyle = material
+        appearance.lighting = light.mix
+        appearance.opacityBps = opacity
+    }
+
     var canvas: MetalWallCanvasView {
         MetalWallCanvasView(renderer: renderer, appearance: appearance, wallWindow: wallWindow)
     }
