@@ -240,6 +240,7 @@ impl SavedWork {
             .iter()
             .map(|s| s.marks.capacity() * size_of::<crate::ffi::MarkF>() + 128)
             .sum::<usize>()
+            + self.doc.strokes.capacity() * size_of::<Arc<crate::ffi::StrokeF>>()
             + self.timeline.memory()
             + self.doc.layers.capacity() * size_of::<crate::ffi::LayerF>()
             + self.doc.title.capacity()
@@ -361,7 +362,21 @@ impl SavedWork {
             view: surface.view,
             layers: surface.layers,
             patches: surface.patches,
+            reset_surface: true,
             complete: t_ms == duration_ms,
+        })
+    }
+    pub fn wall_replay_player(self: Arc<Self>, work_id: WorkId) -> Arc<WallReplayPlayer> {
+        let state = WallReplayState {
+            raster: LiveRaster::replay_view(&self.doc),
+            time: None,
+            drawn: 0,
+        };
+        Arc::new(WallReplayPlayer {
+            work_id,
+            memory: self.memory(),
+            work: self,
+            state: Mutex::new(state),
         })
     }
     pub fn timelapse_progress(&self, t_ms: u32) -> TimelapseProgressF {
@@ -388,6 +403,61 @@ impl SavedWork {
     ) -> Arc<TimelapseExport> {
         let plan = Plan::new(self.timeline.duration_ms, &request);
         Arc::new(TimelapseExport::new(self, plan, scene.into()))
+    }
+}
+
+struct WallReplayState {
+    raster: LiveRaster,
+    time: Option<u32>,
+    drawn: usize,
+}
+
+#[derive(uniffi::Object)]
+pub struct WallReplayPlayer {
+    work_id: WorkId,
+    work: Arc<SavedWork>,
+    memory: usize,
+    state: Mutex<WallReplayState>,
+}
+
+#[uniffi::export]
+impl WallReplayPlayer {
+    pub fn advance_to(&self, time_ms: u32) -> Result<WallReplayFrameF, CoreError> {
+        let mut state = self.state.lock().unwrap();
+        let doc = &self.work.doc;
+        let duration_ms = doc.canvas_ms;
+        let t_ms = time_ms.min(duration_ms);
+        let events = &self.work.timeline.marks;
+        let end = events.partition_point(|e| e.time <= t_ms);
+        if state.time.is_some_and(|last| t_ms < last) {
+            // Release the old tiles before allocating the new surface. If allocation
+            // fails, the next successful result will still request a full reset.
+            state.raster.rewind_replay();
+            state.drawn = 0;
+            state.time = None;
+        }
+        let reset_surface = state.time.is_none();
+        let patches = if state.time == Some(t_ms) {
+            Vec::new()
+        } else {
+            let start = state.drawn;
+            state
+                .raster
+                .replay_step(doc, &events[start..end], t_ms, self.memory)?
+        };
+        state.drawn = end;
+        state.time = Some(t_ms);
+        Ok(WallReplayFrameF {
+            work_id: self.work_id.clone(),
+            t_ms,
+            duration_ms,
+            canvas_ms: t_ms,
+            view: state.raster.wall_view(local_frame().into()),
+            layers: doc.layers.clone(),
+            patches,
+            reset_surface,
+            complete: t_ms == duration_ms,
+        })
     }
 }
 
@@ -474,6 +544,73 @@ pub(crate) mod tests {
             }));
         }
         SavedWork::new(serialize::encode(&doc).unwrap()).unwrap()
+    }
+    #[test]
+    fn late_forward_frames_stamp_only_new_marks() {
+        use crate::ffi::*;
+        // Timings are meaningful in release. Exercise the same forward path in debug CI.
+        let sizes: &[u32] = if cfg!(debug_assertions) {
+            &[3_000]
+        } else {
+            &[60_000, 1_000_000]
+        };
+        for &count in sizes {
+            let marks = (0..count)
+                .map(|i| MarkF {
+                    kind: MarkKindF::Dab,
+                    offset_ms: i * 4,
+                    u_m: (i % 192) as f32 * 0.0195,
+                    v_m: (i / 192 % 80) as f32 * 0.021,
+                    side_mm: 8,
+                    up_mm: 8,
+                    down_mm: 8,
+                    flow_bps: 8100,
+                    softness_bps: 1500,
+                })
+                .collect();
+            let doc = Drawing {
+                layers: vec![Drawing::base_layer()],
+                canvas_ms: count * 4,
+                strokes: vec![Arc::new(StrokeF {
+                    start_ms: 0,
+                    layer_id: LayerId::BASE,
+                    cap: SprayCapF::Skinny,
+                    color: crate::palette::color(0),
+                    marks,
+                })],
+                ..Drawing::default()
+            };
+            let bytes = serialize::encode(&doc).unwrap();
+            drop(doc);
+            let work = SavedWork::new(bytes).unwrap();
+            let id = WorkId::try_from("timing".to_owned()).unwrap();
+            let player = work.clone().wall_replay_player(id.clone());
+            let start_ms = count * 4 - 100 * 16;
+            player.advance_to(start_ms).unwrap();
+            let mut times = vec![];
+            for frame in 1..=100 {
+                let start = std::time::Instant::now();
+                let output = player.advance_to(start_ms + 16 * frame).unwrap();
+                times.push(start.elapsed());
+                assert!(!output.reset_surface && !output.patches.is_empty());
+            }
+            times.sort();
+            let start = std::time::Instant::now();
+            let full = work.wall_replay_frame(id, u32::MAX).unwrap();
+            eprintln!(
+                "{count} marks; final stateless {:?} ({} bytes); late forward median {:?} p95 {:?}",
+                start.elapsed(),
+                full.patches
+                    .iter()
+                    .map(|p| p.color_rgba.len() + p.surface_rgba.len())
+                    .sum::<usize>(),
+                times[50],
+                times[95]
+            );
+            if !cfg!(debug_assertions) {
+                assert!(times[95] < std::time::Duration::from_millis(16));
+            }
+        }
     }
     fn day_concrete() -> SceneConfigF {
         SceneConfigF {

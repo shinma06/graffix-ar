@@ -119,14 +119,24 @@ fn pressure_tilt_idle_sensory_and_shake_clock() {
     );
     let m = e.canvas_snapshot().strokes[0].marks[0];
     assert_eq!((m.side_mm, m.up_mm, m.down_mm), (36, 90, 36));
-    let idle = e.tick(input(true, 1)).unwrap();
+    let held = e.tick(input(true, 8)).unwrap();
+    assert_eq!(held.dabs_added, 0);
     assert_eq!(
-        (idle.dabs_added, idle.audio.hiss_bps, idle.audio.haptic_bps),
-        (0, 9750, 0)
+        (
+            held.audio.hiss_bps,
+            held.audio.pitch_hz,
+            held.audio.haptic_bps
+        ),
+        (o.audio.hiss_bps, o.audio.pitch_hz, o.audio.haptic_bps)
     );
-    let release = e.tick(input(false, 1)).unwrap();
-    assert_eq!(release.audio.hiss_bps, 9500);
-    assert_eq!(release.spray.shake_level, 0.9999);
+    assert_eq!(held.audio.rattle_bps, 0);
+    assert!(held.spray.spraying);
+    let release = e.tick(input(false, 8)).unwrap();
+    assert_eq!(
+        (release.audio.hiss_bps, release.audio.haptic_bps),
+        (8000, 0)
+    );
+    assert_eq!(release.spray.shake_level, 0.9992);
     let o = e.tick(input(false, 100)).unwrap();
     assert_eq!(o.audio.hiss_bps, 0);
     for _ in 0..199 {
@@ -267,4 +277,215 @@ proptest! {
         prop_assert_eq!(restored.patches, original.patches);
         prop_assert_eq!(end, engine.serialize_canvas().unwrap());
     }
+}
+
+#[test]
+fn reward_ink_reticle_selection_and_title_survive_layout_history() {
+    let engine = locked();
+    let accent = engine.add_layer(RoleF::Accent, FinishF::Chrome).unwrap();
+    assert_eq!(engine.selected_layer(), Some(accent));
+    let rgb = ColorF {
+        r: 79,
+        g: 145,
+        b: 168,
+        a: 255,
+    };
+    engine.set_spray_color_rgb(rgb).unwrap();
+    assert_eq!(
+        engine.set_spray_color_rgb(ColorF { a: 12, ..rgb }),
+        Err(CoreError::InvalidInput)
+    );
+    assert!(matches!(
+        engine.tick(input(true, 16)),
+        Err(CoreError::InvalidInput)
+    ));
+    let mut i = input(true, 16);
+    i.layer_id = accent;
+    i.finish = FinishF::Chrome;
+    i.cap = SprayCapF::Needle;
+    i.tilt_mdeg = 18000;
+    i.material = WallMaterialF::MetalShutter;
+    let frame = engine.tick(i.clone()).unwrap();
+    let cone = graffix_core::engine::preview_flare_cone(i.cap, 200, i.tilt_mdeg);
+    assert_eq!(frame.flare_cone, Some(cone));
+    assert_eq!(
+        (frame.selected_layer_id, frame.material),
+        (Some(accent), i.material)
+    );
+    let stroke = &engine.canvas_snapshot().strokes[0];
+    assert_eq!(
+        (stroke.color, stroke.layer_id, stroke.cap),
+        (rgb, accent, i.cap)
+    );
+    let m = stroke.marks[0];
+    assert_eq!(
+        (m.side_mm, m.up_mm, m.down_mm),
+        (cone.side_mm, cone.up_mm, cone.down_mm)
+    );
+    engine.remove_layer(accent).unwrap();
+    engine.set_title("雨の鉄扉".into()).unwrap();
+    assert!(engine.undo().unwrap());
+    assert_eq!(engine.selected_layer(), Some(accent));
+    let title = "雨の鉄扉".as_bytes();
+    assert!(engine
+        .serialize_canvas()
+        .unwrap()
+        .windows(title.len())
+        .any(|w| w == title));
+    assert!(engine.redo().unwrap());
+    assert_eq!(engine.selected_layer(), Some(LayerId::BASE));
+    assert!(engine
+        .serialize_canvas()
+        .unwrap()
+        .windows(title.len())
+        .any(|w| w == title));
+    engine.remove_layer(LayerId::BASE).unwrap();
+    assert_eq!(
+        engine.tick(input(false, 0)).unwrap().selected_layer_id,
+        None
+    );
+}
+
+type Planes = std::collections::BTreeMap<LayerId, Vec<[u8; 8]>>;
+
+fn apply_patches(pixels: &mut Planes, surface: &CanvasSurfaceF) {
+    pixels.retain(|id, _| surface.layers.iter().any(|layer| layer.id == *id));
+    let Some(view) = &surface.view else {
+        pixels.clear();
+        return;
+    };
+    for layer in &surface.layers {
+        pixels
+            .entry(layer.id)
+            .or_insert_with(|| vec![[0; 8]; (view.width_px * view.height_px) as usize]);
+    }
+    for p in &surface.patches {
+        assert_eq!(p.revision, surface.revision);
+        let plane = pixels.get_mut(&p.layer_id).unwrap();
+        for row in 0..p.height {
+            let start = ((p.y + row) * view.width_px + p.x) as usize;
+            for (col, pixel) in plane[start..start + p.width as usize]
+                .iter_mut()
+                .enumerate()
+            {
+                let i = ((row * p.width) as usize + col) * 4;
+                pixel[..4].copy_from_slice(&p.color_rgba[i..i + 4]);
+                pixel[4..].copy_from_slice(&p.surface_rgba[i..i + 4]);
+            }
+        }
+    }
+}
+
+#[test]
+fn coalesced_wet_edits_match_snapshot_even_after_dropped_frames() {
+    let mut merged = 0;
+    let mut gaps = 0;
+    for seed in 1..=4u32 {
+        let engine = locked();
+        let mut state = seed;
+        let mut draw = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            state >> 8
+        };
+        let mut pixels = Planes::new();
+        let mut seen = 0;
+        let mut previous_view = None;
+        for step in 0..160 {
+            for _ in 0..draw() % 4 {
+                let layers = engine.layers();
+                let id = layers
+                    .get(draw() as usize % layers.len().max(1))
+                    .map(|l| l.id);
+                match (draw() % 8, id) {
+                    (0 | 1, _) => {
+                        engine.undo().unwrap();
+                    }
+                    (2, _) => {
+                        engine.redo().unwrap();
+                    }
+                    (3, Some(id)) => {
+                        engine.set_layer_visible(id, draw() % 2 == 0).unwrap();
+                    }
+                    (4, _) if layers.len() < 3 => {
+                        engine.add_layer(RoleF::Tag, FinishF::Matte).unwrap();
+                    }
+                    (5, Some(id)) => {
+                        engine.remove_layer(id).unwrap();
+                    }
+                    (6, Some(id)) => {
+                        engine.move_layer(id, 0).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            let mut i = input(draw() % 3 != 0, [0, 8, 16, 100][draw() as usize % 4]);
+            i.ray_origin.x = (draw() % 9) as f32 * 0.024;
+            if let Some(id) = engine.selected_layer() {
+                i.layer_id = id;
+            }
+            let frame = engine.tick(i).unwrap();
+            if step % 23 == 13 {
+                continue;
+            }
+            let snapshot = engine.full_patches().unwrap();
+            if frame.base_revision != seen || frame.view != previous_view || frame.reset_surface {
+                gaps += u32::from(frame.base_revision != seen);
+                pixels.clear();
+                apply_patches(&mut pixels, &snapshot);
+            } else {
+                merged += u32::from(frame.revision > seen + 1);
+                let delta = CanvasSurfaceF {
+                    revision: frame.revision,
+                    view: frame.view,
+                    layers: frame.layers.clone(),
+                    patches: frame.patches,
+                };
+                apply_patches(&mut pixels, &delta);
+            }
+            seen = frame.revision;
+            previous_view = frame.view;
+            let mut reference = Planes::new();
+            apply_patches(&mut reference, &snapshot);
+            assert!(pixels == reference, "seed {seed} step {step}");
+            assert_eq!(
+                (snapshot.revision, snapshot.view, snapshot.layers),
+                (seen, previous_view, frame.layers)
+            );
+        }
+    }
+    assert!(merged > 0 && gaps > 0);
+    eprintln!("640 ticks, {merged} multi-revision deltas, {gaps} genuine gaps");
+}
+
+#[test]
+fn idle_tick_cost_after_strokes_and_layout_edits() {
+    let engine = locked();
+    let mut press = input(true, 0);
+    press.cap = SprayCapF::Needle;
+    let idle = input(false, 0);
+    for _ in 0..4000 {
+        engine.tick(press.clone()).unwrap();
+        engine.tick(idle.clone()).unwrap();
+    }
+    for i in 0..2000 {
+        engine.set_layer_visible(LayerId::BASE, i % 2 == 0).unwrap();
+    }
+    engine.tick(idle.clone()).unwrap();
+    // Let the wall dry, then run at display cadence including the periodic drying sweep.
+    for _ in 0..50 {
+        engine.tick(input(false, 100)).unwrap();
+    }
+    let idle = input(false, 8);
+    let mut times = Vec::new();
+    for _ in 0..101 {
+        let start = std::time::Instant::now();
+        std::hint::black_box(engine.tick(idle.clone()).unwrap());
+        times.push(start.elapsed());
+    }
+    times.sort();
+    eprintln!(
+        "4,000 strokes + 2,000 layout edits, idle tick median {:?}, p95 {:?}",
+        times[50], times[95]
+    );
+    assert!(times[95] < std::time::Duration::from_millis(1));
 }
