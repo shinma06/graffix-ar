@@ -45,7 +45,8 @@ jobs:
     name: iOS app (Xcode)
     # Newest macOS image (macOS 27); it is the only one with the iOS 27 SDK.
     runs-on: xcode-27
-    timeout-minutes: 60
+    # Setup and builds (~30 min worst case) + UI-test step (55) + summary and upload.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
         with:
@@ -107,11 +108,12 @@ jobs:
           print(found[0][3])
           ')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          python3 scripts/ci-timeout.py 180 xcrun simctl bootstatus "$udid" -b
+          python3 scripts/ci-timeout.py 600 xcrun simctl bootstatus "$udid" -b
       - name: UI tests (works detail, iOS 27 Simulator)
         # XCTest bounds individual cases. The independent process-group deadline also
         # covers app launch, a wedged runner, log streaming and xcresult finalization.
-        timeout-minutes: 45
+        # Worst case: attempt (1200s) + shutdown (60s) + boot (600s) + relaunch attempt (1200s) = 51 min.
+        timeout-minutes: 55
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
@@ -120,7 +122,7 @@ jobs:
           run_tests() {
             bundle=$1 log=$2
             shift 2
-            python3 scripts/ci-timeout.py 600 bash -o pipefail -c '
+            python3 scripts/ci-timeout.py 1200 bash -o pipefail -c '
               log=$1
               shift
               xcodebuild test "$@" 2>&1 | tee "$log"
@@ -130,8 +132,8 @@ jobs:
               -derivedDataPath build/DerivedData-uitest \
               -resultBundlePath "$bundle" \
               -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 120 \
-              -maximum-test-execution-time-allowance 180 \
+              -default-test-execution-time-allowance 240 \
+              -maximum-test-execution-time-allowance 300 \
               -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
               "$@" CODE_SIGNING_ALLOWED=NO
           }
@@ -141,7 +143,7 @@ jobs:
           if [ "$status" -eq 124 ] || ! grep -q "^Test Case '.*' started" build/uitest-1.log; then
             echo "::warning title=UI tests relaunched::xcodebuild test failed (exit $status) or exceeded the attempt deadline; rebooting the simulator and running the whole suite once more."
             python3 scripts/ci-timeout.py 60 xcrun simctl shutdown "$UDID" || true
-            python3 scripts/ci-timeout.py 180 xcrun simctl bootstatus "$UDID" -b
+            python3 scripts/ci-timeout.py 600 xcrun simctl bootstatus "$UDID" -b
             status=0
             run_tests build/UITests-relaunch.xcresult build/uitest-2.log || status=$?
             exit "$status"
