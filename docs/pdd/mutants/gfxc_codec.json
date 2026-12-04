@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "kernel": "gfxc_codec",
+  "mutants": [
+    {
+      "id": "gfxc_codec-reject-end",
+      "kind": "exec",
+      "file": "gfxc_codec.rs",
+      "find": "len <= limit - cursor {",
+      "replace": "len < limit - cursor {",
+      "why": "終端ちょうどの読取を拒否する。",
+      "witness": "take"
+    },
+    {
+      "id": "gfxc_codec-ignore-stride",
+      "kind": "exec",
+      "file": "gfxc_codec.rs",
+      "find": "match count.checked_mul(stride) {",
+      "replace": "match count.checked_add(stride) {",
+      "why": "固定長レコード列のバイト数を誤る。",
+      "witness": "block_len"
+    },
+    {
+      "id": "gfxc_codec-lose-consumption",
+      "kind": "contract",
+      "file": "gfxc_codec.rs",
+      "find": "end == cursor + len && end <= limit",
+      "replace": "cursor <= end && end <= limit",
+      "why": "進んだ位置と要求バイト数の関係を失う。",
+      "witness": "lemma_remaining_bytes"
+    },
+    {
+      "id": "gfxc_codec-always-advance",
+      "kind": "overclaim",
+      "file": "gfxc_codec.rs",
+      "find": "cursor <= end <= limit,",
+      "replace": "cursor < end <= limit,",
+      "why": "0 byte の読取では位置は同じ。",
+      "witness": "lemma_remaining_bytes"
+    }
+  ]
+}

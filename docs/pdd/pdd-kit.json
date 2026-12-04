@@ -7,5 +7,5 @@
   "intent_glob": "docs/pdd/INTENT-*.md",
   "tcb_doc": "docs/proofs/tcb-axioms.md",
   "s2c_config": "docs/pdd/s2c-wrappers.json",
-  "min_verified": 2
+  "min_verified": 76
 }

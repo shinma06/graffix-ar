@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "kernel": "spray_physics",
+  "mutants": [
+    {
+      "id": "spray_physics-drip-local-surplus",
+      "kind": "exec",
+      "file": "spray_physics.rs",
+      "find": "let over = total_bps.saturating_sub(threshold);",
+      "replace": "let over = sum.saturating_sub(threshold);",
+      "why": "2回目以降も直前の閾値だけで長さを決めてしまう。",
+      "witness": "drip_step"
+    },
+    {
+      "id": "spray_physics-drip-length-unspecified",
+      "kind": "contract",
+      "file": "spray_physics.rs",
+      "find": "d.length_mm == min(450, 80 + (total - min(total, threshold)) * 60 / 10_000)",
+      "replace": "d.length_mm <= 450",
+      "why": "発生した垂れの最短長を契約から失う。",
+      "witness": "lemma_drip_geometry"
+    },
+    {
+      "id": "spray_physics-drip-never-capped",
+      "kind": "overclaim",
+      "file": "spray_physics.rs",
+      "find": "80 <= d.length_mm <= 450",
+      "replace": "80 <= d.length_mm < 450",
+      "why": "累積値が十分なときは上限450 mmに達する。",
+      "witness": "lemma_drip_geometry"
+    }
+  ]
+}

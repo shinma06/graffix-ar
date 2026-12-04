@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "kernel": "geo_links",
+  "mutants": [
+    {
+      "id": "geo_links-ignore-settings",
+      "kind": "exec",
+      "file": "geo_links.rs",
+      "find": "matches_name(key, b\"settings\")",
+      "replace": "matches_name(key, b\"setting\")",
+      "why": "大文字小文字を畳んだ予約パスの1個を取り違える。",
+      "witness": "is_valid_key"
+    },
+    {
+      "id": "geo_links-allow-reserved",
+      "kind": "contract",
+      "file": "geo_links.rs",
+      "find": "(1 <= kind <= 4 ==> !reserved(s))",
+      "replace": "true",
+      "why": "受理契約からプロフィール予約語を削除する。",
+      "witness": "lemma_key_bytes"
+    },
+    {
+      "id": "geo_links-only-letters",
+      "kind": "overclaim",
+      "file": "geo_links.rs",
+      "find": "33 <= key[i] <= 126",
+      "replace": "65 <= key[i] <= 126",
+      "why": "数字で始まる正しい key がある。",
+      "witness": "lemma_key_bytes"
+    }
+  ]
+}

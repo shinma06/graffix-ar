@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kernel": "buff_decay",
+  "mutants": [
+    {
+      "id": "buff_decay-uncap-hearts",
+      "kind": "exec",
+      "file": "buff_decay.rs",
+      "find": "heart_count.min(28) as u64",
+      "replace": "heart_count as u64",
+      "why": "28件を超えて延命する。",
+      "witness": "compute_visibility"
+    },
+    {
+      "id": "buff_decay-late-buff",
+      "kind": "exec",
+      "file": "buff_decay.rs",
+      "find": "if remaining_ms == 0 { Phase::Buffed }",
+      "replace": "if age > lifespan { Phase::Buffed }",
+      "why": "ちょうど期限の時点で公開したままになる。",
+      "witness": "compute_visibility"
+    },
+    {
+      "id": "buff_decay-hour-unit",
+      "kind": "exec",
+      "file": "buff_decay.rs",
+      "find": "(168 + 6 * hearts + 12 * fires) * 3_600_000;",
+      "replace": "(168 + 6 * hearts + 12 * fires) * 3600;",
+      "why": "秒とミリ秒を取り違える。",
+      "witness": "compute_visibility"
+    },
+    {
+      "id": "buff_decay-lose-remaining",
+      "kind": "contract",
+      "file": "buff_decay.rs",
+      "find": "v.remaining_ms == lifespan - elapsed",
+      "replace": "v.remaining_ms <= lifespan",
+      "why": "残時間の単調性を呼出側から導けなくなる。",
+      "witness": "lemma_time_order"
+    },
+    {
+      "id": "buff_decay-strict-time",
+      "kind": "overclaim",
+      "file": "buff_decay.rs",
+      "find": "a.remaining_ms >= b.remaining_ms, a.opacity_bps >= b.opacity_bps",
+      "replace": "a.remaining_ms > b.remaining_ms, a.opacity_bps >= b.opacity_bps",
+      "why": "同時刻・期限到達後は等しくなる。",
+      "witness": "lemma_time_order"
+    }
+  ]
+}

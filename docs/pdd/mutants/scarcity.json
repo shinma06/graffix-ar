@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "kernel": "scarcity",
+  "mutants": [
+    {
+      "id": "scarcity-bank-full-time",
+      "kind": "exec",
+      "file": "scarcity.rs",
+      "find": "available: capacity, anchor_ms: now_ms",
+      "replace": "available: capacity, anchor_ms: s.anchor_ms",
+      "why": "満タンで待った経過時間を次の回復へ貯めてしまう。",
+      "witness": "refill"
+    },
+    {
+      "id": "scarcity-peel-new-placement",
+      "kind": "exec",
+      "file": "scarcity.rs",
+      "find": "else if matches!(active, Some(loc) if loc == from) { Ok(None) }",
+      "replace": "else if active.is_some() { Ok(None) }",
+      "why": "古い位置の失効通知が移動後の配置を剥がす。",
+      "witness": "peel"
+    },
+    {
+      "id": "scarcity-unspecified-cooldown",
+      "kind": "contract",
+      "file": "scarcity.rs",
+      "find": "r.next_in_ms == (if r.stock.available == capacity { None }\n                        else { Some((period - (now - r.stock.anchor_ms)) as u64) })",
+      "replace": "r.next_in_ms.is_none() == (r.stock.available == capacity)",
+      "why": "次の回復までの正確な値を失い、同時刻の表示一致を導けない。",
+      "witness": "lemma_refill_idempotent"
+    },
+    {
+      "id": "scarcity-always-room",
+      "kind": "overclaim",
+      "file": "scarcity.rs",
+      "find": "ensures first == second,",
+      "replace": "ensures first == second, first.stock.available < capacity,",
+      "why": "同時刻の再評価で満タンも有効。",
+      "witness": "lemma_refill_idempotent"
+    }
+  ]
+}

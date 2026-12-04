@@ -9,7 +9,6 @@ W0 が証明する対象は `smoke::bounded_u32_add` の整数の和と飽和で
 | TCB-03 | 証明と出荷物のソースが同じ | 全 crate の anti-cheat、wrapper の必須エントリ・禁止式、iOS 両 slice の生成 |
 | TCB-04 | 呼出側はデコード済みの時刻列から最後の値を選ぶ | v2/v3 fixture と再生テスト。定理は時刻列の取得まで含まない |
 | TCB-05 | ファイルの永続化、時刻供給、浮動小数変換、SDK 出力、センサーは境界の外にある | Wave 1 の property/harness、Wave 2–3 の adapter・実機受入に割り当てる |
-
 | TCB-06 | 通常ビルドの crates.io vstd と Verus 配布物同梱 vstd が同じ版で意味的に一致する | version は照合する。両ソースの同一性は仮定。Cargo.lock の registry/checksum と配布 zip の SHA-256 を別々に検査 |
 | TCB-07 | scripts/pdd の4ファイル、scripts/check-architecture.py、PDD 設定と .github/workflows/pdd-verus.yml / ci.yml が意図した gate を実行する | vendor の固定 SHA-256、両 checker の self-test、CI receipt と独立レビュー。変更時は guard 自身と required checks もレビュー |
 

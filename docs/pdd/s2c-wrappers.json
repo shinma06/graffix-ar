@@ -50,6 +50,27 @@
     }
   },
   "_project": {
-    "pending_s2c_wiring": []
+    "pending_s2c_wiring": [
+      "spray_physics::footprint",
+      "spray_physics::deposit",
+      "spray_physics::spacing_mm",
+      "spray_physics::drip_step",
+      "spray_physics::wetness",
+      "spray_physics::splatter_count",
+      "spray_physics::splatter_offset",
+      "spray_physics::sensory",
+      "gfxc_codec::take",
+      "gfxc_codec::block_len",
+      "buff_decay::compute_visibility",
+      "scarcity::refill",
+      "scarcity::use_one",
+      "scarcity::place",
+      "scarcity::move_",
+      "scarcity::peel",
+      "geo_links::cell_key",
+      "geo_links::normalize_heading",
+      "geo_links::heading_delta",
+      "geo_links::is_valid_key"
+    ]
   }
 }
