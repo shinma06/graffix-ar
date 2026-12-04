@@ -1,0 +1,36 @@
+import Metal
+import XCTest
+@testable import Graffix_AR
+
+enum WallFixture {
+    static let base = LayerF(id: 1, role: .base, finish: .matte, visible: true)
+    static let uvLayer = LayerF(id: 2, role: .tag, finish: .uvNight, visible: true)
+    static let day = computeLightingState(ambientLux: 1000, sunElevationMdeg: 6000)
+    static let dusk = computeLightingState(ambientLux: 500, sunElevationMdeg: 0)
+    static let night = computeLightingState(ambientLux: 0, sunElevationMdeg: -6000)
+
+    static func view(_ w: UInt32 = 64, _ h: UInt32 = 64) -> WallViewF {
+        let basis = CanvasFrameF(origin: .init(x: 0, y: 0, z: 0), axisU: .init(x: 1, y: 0, z: 0),
+                                 axisV: .init(x: 0, y: 1, z: 0), normal: .init(x: 0, y: 0, z: 1))
+        return WallViewF(frame: basis, minUM: 0, minVM: 0, widthM: 1, heightM: 1, widthPx: w, heightPx: h)
+    }
+
+    static func patch(_ x: UInt32, _ y: UInt32, _ w: UInt32 = 1, _ h: UInt32 = 1,
+                      color: [UInt8] = [32, 12, 9, 255], aux: [UInt8] = [0, 0, 0, 0],
+                      layer: LayerId = 1, rev: UInt64 = 1) -> DirtyPatchF {
+        func bytes(_ pixel: [UInt8]) -> Data {
+            Data(Array(repeating: pixel, count: Int(w * h)).joined())
+        }
+        return DirtyPatchF(layerId: layer, revision: rev, x: x, y: y, width: w, height: h,
+                           colorRgba: bytes(color), surfaceRgba: bytes(aux))
+    }
+
+    static func frame(_ rev: UInt64, _ patches: [DirtyPatchF], view: WallViewF? = view(),
+                      layers: [LayerF] = [base]) -> CanvasSurfaceF {
+        CanvasSurfaceF(revision: rev, view: view, layers: layers, patches: patches)
+    }
+
+    static func device() throws -> MTLDevice {
+        try XCTUnwrap(MTLCreateSystemDefaultDevice(), "Metal is required to verify the shipping Wall Renderer.")
+    }
+}

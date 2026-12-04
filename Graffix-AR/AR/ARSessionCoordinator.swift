@@ -61,7 +61,14 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
         } else if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             config.frameSemantics.insert(.sceneDepth)
         }
-        arView.session.run(config)
+        let occlusion = ARWallRealityBridge.configurePeopleOcclusion(config)
+        arView.renderOptions.remove(.disablePersonOcclusion)
+        arView.accessibilityValue = switch occlusion {
+        case .withDepth: "人物遮蔽・深度あり"
+        case .silhouette: "人物遮蔽・輪郭"
+        case .unavailable: "人物遮蔽非対応"
+        }
+        if ARWorldTrackingConfiguration.isSupported { arView.session.run(config) }
     }
 
     // MARK: - ARSessionDelegate (session queue)
@@ -103,6 +110,7 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
         let dt = lastFrameTimestamp.map { frame.timestamp - $0 } ?? (1.0 / 60.0)
         lastFrameTimestamp = frame.timestamp
 
+        let button = sprayInput.snapshot
         let input = FrameInputF(
             cameraPosition: vec3(camPos),
             rayOrigin: vec3(camPos),
@@ -111,7 +119,7 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
             planeRemovals: pendingRemovals,
             lidarCenterDepthM: centerDepth(frame),
             tracking: tracking,
-            spraying: sprayInput.value,
+            spraying: button.pressed,
             dtSeconds: Float(dt),
             pressureBps: 10_000,
             tiltMdeg: Int32((asin(max(-1, min(1, forward.y))) * 180_000 / .pi).rounded()),
@@ -129,13 +137,13 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
         pendingRemovals.removeAll(keepingCapacity: true)
 
         guard let output = try? engine.tick(input: input) else {
-            engine.stopSensory()
+            resetFeedback()
             return
         }
         let planesSnapshot = planesByID
         Task { @MainActor [weak self] in
             guard let self, let viewModel = self.viewModel else { return }
-            viewModel.apply(frameOutput: output)
+            viewModel.apply(frameOutput: output, inputGeneration: button.generation)
             self.rendererUpdateHighlight(aimed: output.aimedWallId,
                                          locked: output.lockedWallId,
                                          planes: planesSnapshot)
@@ -143,13 +151,19 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
-        engine.stopSensory()
+        resetFeedback()
         lastFrameTimestamp = nil
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
-        engine.stopSensory()
+        resetFeedback()
         lastFrameTimestamp = nil
+    }
+
+    private func resetFeedback() {
+        sprayInput.set(false)
+        engine.stopSensory()
+        Task { @MainActor [weak self] in self?.viewModel?.feedback.reset() }
     }
 
     // MARK: - Plane conversion (pure data shuffling, no spray math)
