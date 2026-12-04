@@ -109,6 +109,16 @@ jobs:
           ')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           python3 scripts/ci-timeout.py 600 xcrun simctl bootstatus "$udid" -b
+      - name: Wall Renderer and sensory unit tests (iOS 27 Simulator)
+        timeout-minutes: 10
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          xcodebuild test \
+            -project Graffix-AR.xcodeproj -scheme Graffix-AR \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build/DerivedData-sim -resultBundlePath build/UnitTests.xcresult \
+            -parallel-testing-enabled NO -only-testing:Graffix-ARTests CODE_SIGNING_ALLOWED=NO
       - name: UI tests (works detail, iOS 27 Simulator)
         # XCTest bounds individual cases. The independent process-group deadline also
         # covers app launch, a wedged runner, log streaming and xcresult finalization.
@@ -134,7 +144,7 @@ jobs:
               -test-timeouts-enabled YES \
               -default-test-execution-time-allowance 240 \
               -maximum-test-execution-time-allowance 300 \
-              -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
+              -skip-testing:Graffix-ARTests -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
               "$@" CODE_SIGNING_ALLOWED=NO
           }
           status=0
@@ -162,8 +172,8 @@ jobs:
           exit "$status"
       - name: UI test summary (runs, retries, durations)
         if: always() && steps.sim.outcome == 'success'
-        run: python3 scripts/ci-uitest-results.py summary build/*.xcresult
-      - name: Upload UI test results (.xcresult)
+        run: python3 scripts/ci-uitest-results.py summary build/UITests*.xcresult
+      - name: Upload test results (.xcresult)
         if: always()
         uses: actions/upload-artifact@v7
         with:

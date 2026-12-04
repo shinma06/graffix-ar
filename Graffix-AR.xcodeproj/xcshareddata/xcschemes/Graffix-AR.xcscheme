@@ -34,6 +34,17 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "T10000000000000000000003"
+               BuildableName = "Graffix-ARTests.xctest"
+               BlueprintName = "Graffix-ARTests"
+               ReferencedContainer = "container:Graffix-AR.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "T10000000000000000000002"
                BuildableName = "Graffix-ARUITests.xctest"
                BlueprintName = "Graffix-ARUITests"

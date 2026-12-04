@@ -20,8 +20,9 @@ final class GraffixViewModel {
     let sprayInput = SprayInput()
 
     // Core-driven haptics and the 缶振り gesture detector.
-    let haptics = SprayHaptics()
-    private let shakeDetector = ShakeDetector()
+    private let haptics: SprayHapticEngine
+    let feedback: SensoryCoordinator
+    private let motion = CanMotionSensor()
 
     // Renderer is attached once the ARView exists.
     private(set) var renderer: WallCanvasRenderer?
@@ -71,6 +72,9 @@ final class GraffixViewModel {
     }
 
     init(engine: Engine) {
+        let haptics = SprayHapticEngine()
+        self.haptics = haptics
+        feedback = SensoryCoordinator(haptics: haptics)
         self.engine = engine
         sprayColors = supportedSprayColors()
         presets = supportedBrushPresets()
@@ -79,8 +83,14 @@ final class GraffixViewModel {
         engine.setMode(mode: sprayMode)
         engine.setPreset(preset: preset)
         engine.setCap(cap: cap)
-        shakeDetector.onShake = { [weak self] in
-            Task { @MainActor in self?.canShaken() }
+        motion.onImpulse = { [weak self] impulse in
+            guard let self, feedback.isRunning else { return }
+            engine.shakeWithImpulse(impulseBps: impulse)
+        }
+        feedback.onReset = { [weak self] in
+            self?.sprayInput.invalidate()
+            self?.spraying = false
+            self?.engine.stopSensory()
         }
     }
 
@@ -110,7 +120,7 @@ final class GraffixViewModel {
 
     // MARK: - Frame application (called on main actor from the coordinator)
 
-    func apply(frameOutput out: FrameOutputF) {
+    func apply(frameOutput out: FrameOutputF, inputGeneration: UInt64? = nil) {
         aimedWallID = out.aimedWallId
         lockedWallID = out.lockedWallId
         distanceM = out.distanceM
@@ -121,12 +131,10 @@ final class GraffixViewModel {
         wallCount = engine.wallCount()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
-        // Haptics run from core truth: on/off, flow, density.
-        haptics.updateSpray(out.spray, audio: out.audio)
-
-        if out.canvasDirty {
-            renderCanvas()
+        if inputGeneration == nil || inputGeneration == sprayInput.snapshot.generation {
+            feedback.apply(out.audio, sharpness: out.spray.density)
         }
+        renderer?.update(out, engine: engine)
     }
 
     private func renderCanvas() {
@@ -140,7 +148,7 @@ final class GraffixViewModel {
     }
 
     func unlock() {
-        haptics.stopSpray()
+        feedback.reset()
         engine.unlock()
     }
 
@@ -173,33 +181,38 @@ final class GraffixViewModel {
     // MARK: - 缶を振る (shake detection)
 
     func startShakeDetection() {
-        shakeDetector.start()
+        feedback.activate()
+        motion.start()
     }
 
     func stopShakeDetection() {
-        shakeDetector.stop()
-        engine.stopSensory()
-        haptics.stopSpray()
-        spraying = false
+        motion.stop()
+        feedback.deactivate()
     }
 
-    /// Device-shake gesture: rattle the can in the core and the hands.
-    private func canShaken() {
-        engine.shake()
-    }
 }
 
 /// Spray-button state shared between the main actor (UI) and the AR delegate
 /// queue (`Engine::tick` input). `Engine` is `Sendable`; this is the only UI
 /// bit that crosses threads.
 final class SprayInput: Sendable {
-    private let flag = OSAllocatedUnfairLock(initialState: false)
+    struct Snapshot: Sendable {
+        var pressed = false
+        var generation: UInt64 = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: Snapshot())
 
     func set(_ value: Bool) {
-        flag.withLock { $0 = value }
+        state.withLock { $0.pressed = value }
     }
 
-    var value: Bool {
-        flag.withLock { $0 }
+    func invalidate() {
+        state.withLock {
+            $0.pressed = false
+            $0.generation &+= 1
+        }
     }
+
+    var snapshot: Snapshot { state.withLock { $0 } }
+    var value: Bool { snapshot.pressed }
 }

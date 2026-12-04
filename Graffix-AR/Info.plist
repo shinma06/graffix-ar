@@ -20,6 +20,10 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<key>NSMotionUsageDescription</key>
+	<string>端末を振る動きを読み取り、スプレー缶の音と振動に反映します。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>壁にグラフィティを描くためにカメラとARを使用します。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
