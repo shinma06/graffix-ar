@@ -4,7 +4,7 @@ Graffix AR の体験は[プロダクト設計](../product/PRODUCT_DESIGN.md)、�
 
 | 正本・担当 | A の証明対象 | B の本番呼出・C/D/E への影響 | 反例・受入の目印 |
 |---|---|---|---|
-| [SPEC-01　噴射と塗膜](SPEC-01-spray-and-ink-physics.md)　A/B | `spray_physics` の7入口 | `spray.rs`、`engine/canvas/raster/live`、音・触覚、二面 | 上向きフレア、余り7999、乾燥だけの世代 |
+| [SPEC-01　噴射と塗膜](SPEC-01-spray-and-ink-physics.md)　A/B | `spray_physics` の7入口 | `spray.rs`、`engine/canvas/raster/live`、音・触覚、二面 | 上向きフレア、余り47999、通常の一筆は垂れ0、20秒で振り残量0、乾燥だけの世代 |
 | [SPEC-02　GFXC](SPEC-02-gfxc-codec.md)　A/B | `gfxc_codec::{take,block_len}`、既設 `smoke::bounded_u32_add` | `serialize.rs`、`canvas::StrokeTiming::end_ms`、保存と読込 | 空47 B、切断、非有限値、時刻最大 |
 | [SPEC-03　光と鮮度](SPEC-03-lighting-and-wall-lifecycle.md)　A/B/D | `lighting_visibility` の2入口 | `scene.rs`、Wall Renderer の uniform、Street の鮮度 | 未来の生成時刻、pin 解除、昼夜の端 |
 | [SPEC-04　収集](SPEC-04-wall-drops-and-locker.md)　A/B/E | `drop_collection` の3入口 | `drop_collection.rs`、repository の取引と Locker | 距離の等号、期限、同一報酬の同時要求 |

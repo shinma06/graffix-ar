@@ -681,8 +681,7 @@ public protocol EngineProtocol: AnyObject, Sendable {
     func renderLiveCanvas()  -> LiveCanvasImageF?
     
     /**
-     * Serialize the canvas with stroke timing. Upload-ready for
-     * later phases.
+     * Serialize the canvas with stroke timing.
      */
     func serializeCanvas()  -> Data
     
@@ -931,8 +930,7 @@ open func renderLiveCanvas() -> LiveCanvasImageF?  {
 }
     
     /**
-     * Serialize the canvas with stroke timing. Upload-ready for
-     * later phases.
+     * Serialize the canvas with stroke timing.
      */
 open func serializeCanvas() -> Data  {
     return try!  FfiConverterData.lift(try! rustCall() {
@@ -5376,7 +5374,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_graffix_core_checksum_method_engine_render_live_canvas() != 9249) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_graffix_core_checksum_method_engine_serialize_canvas() != 38141) {
+    if (uniffi_graffix_core_checksum_method_engine_serialize_canvas() != 56280) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_graffix_core_checksum_method_engine_set_cap() != 49358) {

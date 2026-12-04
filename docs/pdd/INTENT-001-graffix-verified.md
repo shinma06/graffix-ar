@@ -10,7 +10,7 @@
 
 | module / 正本 | 利用者が依存する性質 | 反証する変更の例 |
 |---|---|---|
-| [spray_physics](../specs/SPEC-01-spray-and-ink-physics.md) | 距離利得・塗料量・上下フレア・蓄積余り・湿り・感覚の具体値 | 逆二乗を一次にする、上下を交換、余りを捨てる |
+| [spray_physics](../specs/SPEC-01-spray-and-ink-physics.md) | 距離利得・塗料量・上下フレア・20秒の振り減衰・セルの乾燥（4000 ms）・48000ごとの余り・無サンプル時の感覚出力 | 逆二乗を一次にする、上下を交換、通常の200 mm・0.5 m/sでも垂れる、乾いたセルに余りを残す |
 | [gfxc_codec](../specs/SPEC-02-gfxc-codec.md) | 終端の空読みは成功し、境界を越える和・積は失敗 | 等号を除く、overflow を wrap |
 | [lighting_visibility](../specs/SPEC-03-lighting-and-wall-lifecycle.md) | 暗化で UV と bloom は非減少。鮮度は未来日・pin・最大反応で定義 | 明暗の向きを逆転、未来日の減算、pin 無視 |
 | [drop_collection](../specs/SPEC-04-wall-drops-and-locker.md) | 開始を含み終了を除く。2回目の獲得は所持 bit を保存 | 期末を含める、bit を反転、範囲外シフト |

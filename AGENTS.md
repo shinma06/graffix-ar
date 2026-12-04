@@ -8,7 +8,7 @@ Graffix AR is a region-agnostic iOS 27 app for making street art on walls and di
 - A worker may push its own feature branch. Workers never push to `main`, `master` or `develop`, force-push shared branches, or merge. A reviewer independent of the PR author reviews and integrates the green head. This applies to every session and provider, including the coordinator's own PRs.
 - Promote `develop → main` through a separate independently reviewed PR. Require green `Rust core (Linux)`, `iOS app (Xcode)` and `Verus PDD and architecture` for that head. Repair failing checks. Report which gates ran, which planned gates do not yet exist, and which device observations are pending.
 - Stay within task scope. Explain any additional files needed in the PR. Escalate unresolved product choices to the owner with alternatives; use the accepted ADRs for settled decisions.
-- Write PRs, UI, README and engineering docs in Japanese. Agent-only instructions are English. Use the canonical names Graffix AR, Graffix Core, Spray Engine, Wall Renderer and GFXC in prose, source comments and UI. Keep original decks outside the repository and PDFs out of docs/. Bundle only original showcase art and audio.
+- Write PRs, UI, README and engineering docs in Japanese. Agent-only instructions are English. Use the canonical names Graffix AR, Graffix Core, Spray Engine, Wall Renderer and GFXC in prose, source comments and UI. Keep PDFs and source decks outside the repository. Bundle only original showcase art and audio.
 
 ## Proof-driven development
 

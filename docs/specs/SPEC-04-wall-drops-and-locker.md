@@ -25,8 +25,14 @@ DROP は作者・作品・開催地点・開催窓・報酬1件に結び付く�
 
 `distance_m=u32::MAX` は有効な距離がないことを示す。位置の未許可・欠測・30秒より古い観測・水平精度が非有限、負、または半径より悪い場合、B はこの値を渡す。新規獲得には有効な実測位置が要る。仮想壁でのデバッグ収集は専用テストストアに限定する。[地図の距離契約](SPEC-05-street-map-and-media-links.md)
 
+## 時刻の信頼と巻戻し
+
+オフラインの位置と端末時計は利用者の端末から得た観測値。B の repository はストア単位で `last_observed_ms:u64`（初回0）を永続化する。Street・Map・通知の状態表示と claim は一つの直列化した取引で `effective_now_ms=max(now_ms,last_observed_ms)` を算出し、高水位を更新してからこの値で窓・pin を評価する。Ended や TooFar、既存 receipt の返却でも高水位を commit してから結果を公開する。永続化失敗時は観測結果を公開しない。例えば end=2000 を観測後に再起動して時計が1500になっても判定は Ended。並行要求は保存済みの高水位を読み直す。
+
+巻戻し対策は同じストアの連続性に依存する。時計を進める操作、ストアの消去・復元、位置の真正性はオフラインでは検証できない。配信バックエンド接続時はサーバーが検証した時刻・現地判定で共有権利を発行し、端末の高水位はローカル表示にのみ使う。30秒の位置鮮度は観測からの単調経過時間で測る。
+
 ## 再試行と同時操作
 
 取引キーは (CollectorId,DropId)。一つの書込み取引の中でカタログを検査し、既存 receipt があれば保存した成功結果を返す。初回は同じ snapshot の窓・位置で Eligible を確認し、unlock_reward の結果、receipt、永続 bit 集合を同時に commit する。別 DROP が同じ報酬を持つ場合は AlreadyOwned でも新しい DROP の receipt は作る。キャンセル・容量範囲外・I/O 失敗は全変更をロールバックする。並行タップとアプリ再起動後の再試行で receipt は1枚、所持 bit は1つ。ネットワークは不要。将来アカウント間で共有する場合は配信側にも同じ一意制約を設ける。
 
-初回の成功 receipt は decision=Eligible、reward_id=対象 ID、unlocked は Granted のときだけ true。失敗は判定どおりの decision、reward_id=None、unlocked=false で永続化しない。取引の再試行では記録した receipt をそのまま返す。獲得済みの表示照会には already_claimed=true を渡し AlreadyClaimed を表示する。Street のボタンは Upcoming → 開催中（現地で獲得可能／範囲外）→ Ended を返す。獲得済み作品からは終了後も Locker を開ける。境界試験は start−1/start/end−1/end、距離 r/r+1、時計最大、radius 0/500/501、bit 0/31/32/63/64/255、同時2回と更新中断を含む。
+初回の成功 receipt は decision=Eligible、reward_id=対象 ID、unlocked は Granted のときだけ true。不成立は判定どおりの decision、reward_id=None、unlocked=false。高水位のみ保存し、receipt と所持品は変更しない。取引の再試行では記録した receipt をそのまま返す。獲得済みの表示照会には already_claimed=true を渡し AlreadyClaimed を表示する。Street のボタンは Upcoming → 開催中（現地で獲得可能／範囲外）→ Ended を返す。獲得済み作品からは終了後も Locker を開ける。境界試験は start−1/start/end−1/end、距離 r/r+1、時計最大、radius 0/500/501、bit 0/31/32/63/64/255、同時2回と更新中断を含む。

@@ -11,5 +11,6 @@ W0 が証明する対象は `smoke::bounded_u32_add` の整数の和と飽和で
 | TCB-05 | ファイルの永続化、時刻供給、浮動小数変換、SDK 出力、センサーは境界の外にある | Wave 1 の property/harness、Wave 2–3 の adapter・実機受入に割り当てる |
 | TCB-06 | 通常ビルドの crates.io vstd と Verus 配布物同梱 vstd が同じ版で意味的に一致する | version は照合する。両ソースの同一性は仮定。Cargo.lock の registry/checksum と配布 zip の SHA-256 を別々に検査 |
 | TCB-07 | scripts/pdd の4ファイル、scripts/check-architecture.py、PDD 設定と .github/workflows/pdd-verus.yml / ci.yml が意図した gate を実行する | vendor の固定 SHA-256、両 checker の self-test、CI receipt と独立レビュー。変更時は guard 自身と required checks もレビュー |
+| TCB-08 | 端末の時計・位置は未認証。高水位は永続ストアの連続性に依存する | SPEC-04 の時計巻戻し・再起動・並行照会を試す。時計の先送り・ストア復元はローカル保証外。共有権利はサーバー検証時刻で確定 |
 
 数値の証明、構造検査、サンプル試験、実機観察は各々対象を記して報告する。既知の失敗や時間切れを証明成功として集計しない。[受入表](../verification/ACCEPTANCE_MATRIX.md)

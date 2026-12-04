@@ -32,7 +32,7 @@ B は半径6371000 m の球面で、最短の経度差を使い `h=sin²(Δlat/2
 | 18 Spotify | `[A-Za-z0-9]{22}`（track ID） | `https://open.spotify.com/track/{key}` |
 | 19 SoundCloud | `slug:slug`（artist:track、区切りは1個） | `https://soundcloud.com/{artist}/{track}` |
 
-プロフィール4種の key と SoundCloud の先頭 slug は ASCII 小文字で `home,settings,logout,login,explore,accounts,search,share,help,i,intent,p,reel,reels,stories,discover,upload,feed,watch` のいずれかと完全一致すれば拒む。`HOME` は拒否、`home_art` は X で受理。各サービスの全機能に依存せず、表のサブセットだけを扱う。Swift は検査済み宛先を利用者のタップ時に OS へ渡す。URL の構文検査と本人の検証は別工程で、プロフィールの verified はカタログに保存した確認記録を必要とする。
+プロフィール4種の key と SoundCloud の先頭 slug は ASCII 小文字で `home,settings,logout,login,explore,accounts,search,share,help,i,intent,p,reel,reels,stories,discover,upload,feed,watch,direct,messages,notifications,signup,compose,about,privacy,tos` のいずれかと完全一致すれば拒む。`HOME` は拒否、`home_art` は X で受理。各サービスの全機能に依存せず、表のサブセットだけを扱う。Swift は検査済み宛先を利用者のタップ時に OS へ渡す。URL の構文検査と本人の検証は別工程で、プロフィールの verified はカタログに保存した確認記録を必要とする。
 
 ## 地図・通知
 

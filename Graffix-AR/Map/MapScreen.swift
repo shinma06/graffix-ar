@@ -176,7 +176,7 @@ struct MapScreen: View {
 
 /// ピン選択時の詳細シート。
 /// スポット: 名称・種別・ルート案内（Apple マップへ）。
-/// 作品: タイトル・作者・外部 SNS リンク・「レンズで見る」プレースホルダ。
+/// 作品: タイトル・作者・外部 SNS リンク・「Street で見る」プレースホルダ。
 private struct SpotDetailView: View {
     let spot: MapSpotF
     let distanceText: String?
@@ -219,12 +219,12 @@ private struct SpotDetailView: View {
 
                 if spot.kind != .legalWall {
                     Button {} label: {
-                        Label("レンズで見る", systemImage: "camera.viewfinder")
+                        Label("Street で見る", systemImage: "camera.viewfinder")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .disabled(true)
-                    Text("レンズ機能はフェーズ2で実装予定です")
+                    Text("この作品の AR 表示は準備中です")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

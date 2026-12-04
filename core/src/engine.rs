@@ -468,8 +468,7 @@ impl Engine {
         }
     }
 
-    /// Serialize the canvas with stroke timing. Upload-ready for
-    /// later phases.
+    /// Serialize the canvas with stroke timing.
     pub fn serialize_canvas(&self) -> Vec<u8> {
         let s = self.state.lock().unwrap();
         let created = std::time::SystemTime::now()
