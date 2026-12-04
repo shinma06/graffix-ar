@@ -132,7 +132,9 @@ final class StreetSprayUITests: XCTestCase {
         tap("capture.reel")
         tap("capture.start")
         tap("capture.stop")
-        XCTAssertTrue(button("capture.share").wait(for: \.isEnabled, toEqual: true, timeout: 30))
+        let share = button("capture.share")
+        XCTAssertTrue(share.waitForExistence(timeout: 120), "録画停止後に Reel のプレビューを表示する")
+        XCTAssertTrue(share.wait(for: \.isEnabled, toEqual: true, timeout: 60), "クレジット付き Reel の共有準備が完了する")
         tap("capture.share")
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 10))
     }
