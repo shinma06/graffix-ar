@@ -37,12 +37,12 @@ final class LocalWorkStore {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    init(fileManager: FileManager = .default) {
+    init(fileManager: FileManager = .default, directory: URL? = nil) {
         let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        worksDir = docs.appendingPathComponent("works", isDirectory: true)
+        worksDir = directory ?? docs.appendingPathComponent("works", isDirectory: true)
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         #if DEBUG
-        if let fixtureDir = UITestWorkFixtures.seedIfRequested(
+        if directory == nil, let fixtureDir = UITestWorkFixtures.seedIfRequested(
             documents: docs, fileManager: fileManager, encoder: encoder) {
             worksDir = fixtureDir
         }

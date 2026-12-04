@@ -82,22 +82,24 @@ final class DirtySurfaceTextureStore {
         reader = buffer
     }
 
+    func invalidate() { needsSnapshot = true }
+
     func apply(_ frame: FrameOutputF, fullResync: () throws -> CanvasSurfaceF) throws {
         try apply(CanvasSurfaceF(revision: frame.revision, view: frame.view, layers: frame.layers,
-                                 patches: frame.patches), fullResync: fullResync)
+                                 patches: frame.patches), baseRevision: frame.baseRevision,
+                  resetSurface: frame.resetSurface, fullResync: fullResync)
     }
 
-    func apply(_ frame: CanvasSurfaceF, fullResync: () throws -> CanvasSurfaceF) throws {
+    func apply(_ frame: CanvasSurfaceF, baseRevision: UInt64, resetSurface: Bool = false,
+               fullResync: () throws -> CanvasSurfaceF) throws {
         guard frame.revision >= lastRevision else { return }
-        if !needsSnapshot, frame.view == currentView {
+        if !needsSnapshot, !resetSurface, baseRevision <= lastRevision, frame.view == currentView {
             if frame.revision == lastRevision { return }
-            if frame.revision - lastRevision == 1 {
-                do {
-                    try commit(frame, rebuilding: false)
-                    return
-                } catch {
-                    // A malformed delta or a failed allocation may be repairable from the publisher.
-                }
+            do {
+                try commit(frame, rebuilding: false)
+                return
+            } catch {
+                // A malformed delta or a failed allocation may be repairable from the publisher.
             }
         }
         needsSnapshot = true

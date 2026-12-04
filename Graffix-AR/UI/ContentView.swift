@@ -6,7 +6,8 @@ struct ContentView: View {
     let worksStore: LocalWorkStore
     let location: LocationService
 
-    @State private var shareItem: ShareItem?
+    @State private var shareItem: StreetCaptureFile?
+    @State private var captureTask: Task<Void, Never>?
     @State private var isSaving = false
     @State private var saveToast: String?
 
@@ -42,9 +43,13 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear { viewModel.startShakeDetection() }
-        .onDisappear { viewModel.stopShakeDetection() }
+        .onDisappear {
+            viewModel.stopShakeDetection()
+            captureTask?.cancel()
+        }
         .sheet(item: $shareItem) { item in
-            ShareSheet(items: [item.image])
+            ShareSheet(items: [item.url])
+                .onDisappear { try? item.discard() }
         }
     }
 
@@ -76,9 +81,16 @@ struct ContentView: View {
     // MARK: - Photo / share
 
     private func takePhoto() {
-        Task {
-            guard let image = await viewModel.takeSnapshot() else { return }
-            shareItem = ShareItem(image: image)
+        guard captureTask == nil, let renderer = viewModel.renderer else { return }
+        captureTask = Task {
+            defer { captureTask = nil }
+            do {
+                let photo = try await StreetCaptureService(renderer: renderer).photo()
+                if Task.isCancelled { try? photo.discard() } else { shareItem = photo }
+            } catch is CancellationError {
+            } catch {
+                showToast(error.localizedDescription)
+            }
         }
     }
 
@@ -117,12 +129,6 @@ struct ContentView: View {
             if saveToast == text { saveToast = nil }
         }
     }
-}
-
-/// `sheet(item:)` payload for the share UI.
-private struct ShareItem: Identifiable {
-    let id = UUID()
-    let image: UIImage
 }
 
 /// 画面中央のレティクル（スプレー缶のノズル位置）。

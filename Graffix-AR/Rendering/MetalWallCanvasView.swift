@@ -4,11 +4,13 @@ import SwiftUI
 struct MetalWallCanvasView: UIViewRepresentable {
     let renderer: PhotorealWallRenderer
     var appearance: WallAppearance
+    var wallWindow: WallWindow?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(renderer: PhotorealWallRenderer, appearance: WallAppearance) {
+    init(renderer: PhotorealWallRenderer, appearance: WallAppearance, wallWindow: WallWindow? = nil) {
         self.renderer = renderer
         self.appearance = appearance
+        self.wallWindow = wallWindow
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -44,7 +46,7 @@ struct MetalWallCanvasView: UIViewRepresentable {
             var appearance = canvas.appearance
             appearance.reduceMotion = appearance.reduceMotion || canvas.reduceMotion
             do {
-                try renderer.encode(into: drawable.texture, on: command, appearance: appearance)
+                try renderer.encode(into: drawable.texture, on: command, appearance: appearance, wallWindow: canvas.wallWindow)
                 command.present(drawable)
                 renderer.submit(command)
             } catch {

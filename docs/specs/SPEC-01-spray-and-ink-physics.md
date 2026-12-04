@@ -73,4 +73,6 @@ PRNG の回帰試験は seed=0…3999 から各200サンプルを引く。各 se
 
 1 tick で複数サンプルを処理したときは最後のサンプルの flow と `gain=distance_gain(distance_mm)` を使う。有効距離の gain は最低44。カーネルは `gain == 0` で無サンプルのフレームを識別し、この場合の `flow` を無視する。サンプルが0個なら `flow=gain=0` とし、`hiss=max(0,B(previous_hiss)-250*dt_ms)`、haptic=0、rattle=B(impulse)、pitch は残響中かつ有効 cap なら基音、それ以外0。初回 previous_hiss=0。経過は実際のキャンバス時計差で、最大40 ms で残響が消える。画面退出・割込みでは adapter と履歴を即停止・初期化する。
 
+120 Hz などで噴射を保持したまま16 ms未満の tick に新しいサンプルが生じない場合、B は直前の flow と gain を音・触覚に再利用し、dab を追加しない。
+
 サンプルありでは `rattle=B(impulse)`。有効 cap は `hiss=mul(B(flow),5000+B(gain)/2)`、`pitch=基音+floor((10000-B(gain))/10)`、`haptic=max(rattle/2,mul(hiss,assisted ? 6500 : 10000))`。未知 cap は rattle のみ有効、hiss・pitch は0、haptic は rattle/2。離すと次フレームの flow は0。音量・触覚をミュートしても描画と HUD は同じ。音源、出力遅延と実缶に対する校正は A の証明範囲外。[音響・触覚 ADR](../architecture/ADR/ADR-003-procedural-acoustic-and-haptic-can.md)

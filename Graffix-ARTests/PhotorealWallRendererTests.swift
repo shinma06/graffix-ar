@@ -1,4 +1,5 @@
 import ARKit
+import Metal
 import XCTest
 import UIKit
 @testable import Graffix_AR
@@ -145,6 +146,64 @@ final class PhotorealWallRendererTests: XCTestCase {
         XCTAssertEqual(ARWallRealityBridge.configurePeopleOcclusion(config), .unavailable)
         XCTAssertTrue(config.frameSemantics.isEmpty)
         #endif
+    }
+
+    func testTwoDabsStayAtTheirExactWallWindowPixelsWhenTheCoreViewExpands() throws {
+        let renderer = try renderer(), engine = Engine()
+        let window = WallWindow(minU: 0, maxU: 2, minV: 0, maxV: 2)
+        let output = CGSize(width: 256, height: 256)
+        func capture() throws -> Pixels {
+            try Pixels(renderer.renderOffscreen(size: output, wallStyle: .concrete, lighting: WallFixture.day, wallWindow: window))
+        }
+        let bare = try capture()
+        var input = WallFixture.input(u: 0.25, v: 0.25)
+        input.planeUpserts = [.init(id: 1, center: .init(x: 0, y: 0, z: 0), normal: .init(x: 0, y: 0, z: 1),
+                                    axisU: .init(x: 1, y: 0, z: 0), halfExtentU: 2, halfExtentV: 2)]
+        _ = try engine.tick(input: input)
+        XCTAssertNotNil(engine.lockWall(id: 1))
+        try engine.setSprayColorRgb(color: .init(r: 255, g: 0, b: 0, a: 255))
+        engine.shakeWithImpulse(impulseBps: 10_000)
+        func dab(_ u: Float, _ v: Float) throws -> WallViewF {
+            input = WallFixture.input(u: u, v: v)
+            input.spraying = true
+            let frame = try engine.tick(input: input)
+            XCTAssertGreaterThan(frame.dabsAdded, 0)
+            try renderer.surface.apply(frame, fullResync: engine.fullPatches)
+            return try XCTUnwrap(frame.view)
+        }
+        func changed(_ image: Pixels, xs: Range<Int>, ys: Range<Int>) -> Set<Int> {
+            var mask: Set<Int> = []
+            for y in ys {
+                for x in xs where image.rgb(x, y) != bare.rgb(x, y) { mask.insert(y * 256 + x) }
+            }
+            return mask
+        }
+        let firstView = try dab(0.25, 0.25), first = try capture()
+        let firstDab = changed(first, xs: 0..<256, ys: 0..<256)
+        XCTAssertTrue(firstDab.contains(224 * 256 + 32))
+        input.spraying = false
+        _ = try engine.tick(input: input)
+        let expandedView = try dab(1.75, 1.75), expanded = try capture()
+        XCTAssertGreaterThan(expandedView.widthM, firstView.widthM)
+        XCTAssertGreaterThan(expandedView.heightM, firstView.heightM)
+        XCTAssertEqual(changed(expanded, xs: 0..<128, ys: 128..<256), firstDab)
+        XCTAssertTrue(changed(expanded, xs: 128..<256, ys: 0..<128).contains(32 * 256 + 224))
+    }
+
+    func testAlternatingDisplayAndCaptureSizesReuseAllIntermediateTextures() throws {
+        let renderer = try renderer()
+        func textures(_ width: Int, _ height: Int) throws -> [MTLTexture] {
+            let targets = try renderer.targets(width: width, height: height)
+            return [targets.wall, targets.paint, targets.emission, targets.blur]
+        }
+        let display = try textures(64, 64), capture = try textures(48, 96)
+        XCTAssertFalse(display[0] === capture[0])
+        for _ in 0..<3 {
+            _ = try draw(renderer, WallFixture.day)
+            XCTAssertTrue(try zip(textures(64, 64), display).allSatisfy { $0 === $1 })
+            _ = try renderer.renderOffscreen(size: CGSize(width: 48, height: 96), wallStyle: .brick, lighting: WallFixture.night)
+            XCTAssertTrue(try zip(textures(48, 96), capture).allSatisfy { $0 === $1 })
+        }
     }
 
     func testCoreStrokeDryUndoRedoMatchFullSnapshotPixels() throws {

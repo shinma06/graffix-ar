@@ -2,7 +2,8 @@
 using namespace metal;
 
 struct WallUniforms {
-    float4 bounds;                 // left, top, width, height in wall meters
+    float4 wallWindow;             // displayed left, top, width, height in wall meters
+    float4 paintBounds;            // rasterized left, top, width, height in the same meters
     float4 mix;                    // ambient, emission, UV reveal, freshness
     float4 eyeAndKelvin;           // wall-local viewing direction and camera white point
     uint4 mode;                    // substrate, camera mode, canvas milliseconds, reduce motion
@@ -20,6 +21,15 @@ vertex Quad wallQuad(uint index [[vertex_id]], constant float4 &rect [[buffer(0)
     float2 local(index & 1, index >> 1);
     float2 uv = rect.xy + local * rect.zw;
     return { float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv, local };
+}
+
+vertex Quad wallTileQuad(uint index [[vertex_id]], constant float4 &rect [[buffer(0)]],
+                         constant WallUniforms &u [[buffer(1)]]) {
+    float2 local(index & 1, index >> 1);
+    float2 paintUV = rect.xy + local * rect.zw;
+    float2 offset = (u.paintBounds.xy - u.wallWindow.xy) * float2(1, -1);
+    float2 uv = (offset + paintUV * u.paintBounds.zw) / u.wallWindow.zw;
+    return { float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), paintUV, local };
 }
 
 constant half3 luma = half3(0.2126h, 0.7152h, 0.0722h);
@@ -78,7 +88,9 @@ fragment half4 wallBackdrop(Quad q [[stage_in]], constant WallUniforms &u [[buff
                             texture2d<float> cameraY [[texture(0)]],
                             texture2d<float> cameraChroma [[texture(1)]]) {
     if (u.mode.y == 1) {
-        float3 eye = (u.cameraFromUV * float4(q.uv, 0, 1)).xyz;
+        float2 offset = (u.wallWindow.xy - u.paintBounds.xy) * float2(1, -1);
+        float2 cameraUV = (offset + q.uv * u.wallWindow.zw) / u.paintBounds.zw;
+        float3 eye = (u.cameraFromUV * float4(cameraUV, 0, 1)).xyz;
         float2 st = eye.xy * float2(1, -1) / max(0.001, -eye.z) * u.calibration.xy + u.calibration.zw;
         float y = cameraY.sample(linearClamp, st).r;
         float2 cbcr = cameraChroma.sample(linearClamp, st).rg - 0.5;
@@ -86,7 +98,7 @@ fragment half4 wallBackdrop(Quad q [[stage_in]], constant WallUniforms &u [[buff
         float3 linear = select(pow((rgb + 0.055) / 1.055, 2.4), rgb / 12.92, rgb <= 0.04045);
         return half4(half3(linear), dot(half3(linear), luma));
     }
-    float2 p = u.bounds.xy + q.uv * u.bounds.zw * float2(1, -1);
+    float2 p = u.wallWindow.xy + q.uv * u.wallWindow.zw * float2(1, -1);
     float4 wall = substrate(p, u.mode.x);
     return half4(half3(wall.rgb * u.mix.x), half(wall.a));
 }
@@ -101,6 +113,7 @@ fragment PaintOutput wallPigment(Quad q [[stage_in]], constant WallUniforms &u [
                                   texture2d<half> substrateMap [[texture(0)]],
                                   texture2d<half> colorMap [[texture(1)]],
                                   texture2d<half> surfaceMap [[texture(2)]]) {
+    if (any(q.uv < 0) || any(q.uv >= 1)) { discard_fragment(); }
     // Surface coefficients describe covered paint. Filter them with coverage so an
     // empty neighbor cannot dilute the UV mask and expose a daytime outline at fractional zoom.
     uint2 lastTexel(colorMap.get_width() - 1, colorMap.get_height() - 1);

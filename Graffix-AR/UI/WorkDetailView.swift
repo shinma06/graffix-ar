@@ -298,6 +298,7 @@ private struct TimelapsePlayerSection: View {
         }
         .sheet(item: $exporter.exported) { video in
             ShareSheet(items: [video.url])
+                .onDisappear { try? video.discard() }
         }
         .onDisappear { exporter.cancel() }
         .task(id: playing) {

@@ -125,10 +125,14 @@ final class ARWallRealityBridge {
 
     func update(_ frame: FrameOutputF, engine: Engine) {
         guard arView?.window != nil, UIApplication.shared.applicationState == .active,
-              lastFrameID.map({ frame.frameId > $0 }) ?? true else { return }
+              lastFrameID.map({ frame.frameId > $0 }) ?? true else {
+            renderer.surface.invalidate()
+            return
+        }
         lastFrameID = frame.frameId
         do {
             try renderer.surface.apply(frame, fullResync: engine.fullPatches)
+            appearance.wallStyle = frame.material
             appearance.lighting = frame.lighting
             appearance.canvasMs = frame.canvasMs
             try present()

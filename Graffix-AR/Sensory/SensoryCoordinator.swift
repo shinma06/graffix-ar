@@ -45,13 +45,13 @@ final class SensoryCoordinator {
         }
         observe(UIApplication.didBecomeActiveNotification) { owner, _ in
             owner.foreground = true
+            owner.interrupted = false
             owner.resumeIfAvailable()
         }
         let session = AVAudioSession.sharedInstance()
         sessionObservers.append(events.addObserver(of: session, for: .didBecomeInactive) { [weak self] message in
             guard let self, case .systemInterruption = message.deactivationResult else { return }
-            interrupted = true
-            suspend()
+            interruptionBegan()
         })
         sessionObservers.append(events.addObserver(of: session, for: .resumptionRecommendation) { [weak self] message in
             guard let self else { return }
@@ -80,8 +80,15 @@ final class SensoryCoordinator {
     }
 
     func activate() {
+        if !visible { lastFrame = nil }
         visible = true
+        interrupted = false
         resumeIfAvailable()
+    }
+
+    func interruptionBegan() {
+        interrupted = true
+        suspend()
     }
 
     func deactivate() {

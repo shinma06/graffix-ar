@@ -109,12 +109,12 @@ jobs:
           ')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           python3 scripts/ci-timeout.py 600 xcrun simctl bootstatus "$udid" -b
-      - name: Wall Renderer and sensory unit tests (iOS 27 Simulator)
-        timeout-minutes: 10
+      - name: Wall Renderer, sensory and Street unit tests (iOS 27 Simulator)
+        timeout-minutes: 12
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
-          xcodebuild test \
+          python3 scripts/ci-timeout.py 600 xcodebuild test \
             -project Graffix-AR.xcodeproj -scheme Graffix-AR \
             -destination "platform=iOS Simulator,id=$UDID" \
             -derivedDataPath build/DerivedData-sim -resultBundlePath build/UnitTests.xcresult \

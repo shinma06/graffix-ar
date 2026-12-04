@@ -111,6 +111,8 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
         lastFrameTimestamp = frame.timestamp
 
         let button = sprayInput.snapshot
+        let selected = engine.selectedLayer()
+        let layer = button.pressed ? selected.flatMap { id in engine.layers().first { $0.id == id } } : nil
         let input = FrameInputF(
             cameraPosition: vec3(camPos),
             rayOrigin: vec3(camPos),
@@ -119,14 +121,14 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
             planeRemovals: pendingRemovals,
             lidarCenterDepthM: centerDepth(frame),
             tracking: tracking,
-            spraying: button.pressed,
+            spraying: button.pressed && layer != nil,
             dtSeconds: Float(dt),
             pressureBps: 10_000,
             tiltMdeg: Int32((asin(max(-1, min(1, forward.y))) * 180_000 / .pi).rounded()),
             material: .concrete,
             cap: engine.cap(),
-            finish: .matte,
-            layerId: 1,
+            finish: layer?.finish ?? .matte,
+            layerId: selected ?? 1, // 空の壁で追跡を続ける tick では未使用。
             ambientLux: frame.lightEstimate.flatMap {
                 let value = $0.ambientIntensity
                 return value.isFinite && value >= 0 ? UInt32(clamping: Int64(min(value, CGFloat(UInt32.max)).rounded())) : nil
