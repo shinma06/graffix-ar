@@ -17,20 +17,20 @@ enum WorkFixtures {
         let canvas: Data
     }
 
-    /// v3: 3 ストローク、記録時刻つき（300 ms/ダブ、ストローク間 300 ms）。
+    /// 3 ストローク、記録時刻つき（300 ms/ダブ、ストローク間 300 ms）。
     static let timedV3 = Fixture(
         id: "UITEST-V3-TIMED",
-        title: "UIテスト v3 時刻あり",
+        title: "UIテスト 時刻あり",
         createdAt: 1_794_700_000,
         latitude: 35.6595,
         longitude: 139.7005,
         canvas: GFXC.encode(version: 3, created: 1_794_700_000, strokes: timedStrokes)
     )
 
-    /// v2: 2 ストローク、時刻なし（旧形式）。
+    /// 2 ストローク、時刻なし（旧形式）。
     static let legacyV2 = Fixture(
         id: "UITEST-V2-LEGACY",
-        title: "UIテスト v2 旧形式",
+        title: "UIテスト 時刻なし",
         createdAt: 1_731_600_000,
         latitude: nil,
         longitude: nil,
@@ -120,7 +120,7 @@ enum WorkFixtures {
     }
 }
 
-/// GFXC v2/v3 エンコーダ（テスト専用。形式は `core/src/serialize.rs` 参照）。
+/// 時刻あり・なしの独立エンコーダ（テスト専用。形式は `core/src/serialize.rs` 参照）。
 enum GFXC {
     struct Dab {
         var u, v, radiusMajor, radiusMinor, rotation, gradientU, gradientV, opacity, softness: Float
@@ -145,7 +145,7 @@ enum GFXC {
         var paletteIndex: UInt8
         var dabs: [Dab]
         var drips: [Drip]
-        /// v3 のみ。v2 では書き出さない。
+        /// 時刻ありの fixture だけに書き出す。
         var timing: Timing?
     }
 

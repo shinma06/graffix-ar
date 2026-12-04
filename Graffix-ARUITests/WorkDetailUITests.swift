@@ -80,7 +80,7 @@ final class WorkDetailUITests: XCTestCase {
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertTrue(play.exists)
         XCTAssertFalse(app.staticTexts["workDetail.timelapse.legacyNote"].exists,
-                       "記録時刻のある v3 作品には旧形式の注記を出さない")
+                       "記録時刻のある作品には旧形式の注記を出さない")
 
         // 初期表示は最終フレーム（完成画像）。
         let initial = progress(status)

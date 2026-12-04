@@ -25,13 +25,24 @@ LINK = re.compile(
     r"(?:open\.)?spotify\.com|music\.apple\.com|soundcloud\.com|spoti\.fi|instagr\.am|github\.com)\b", re.I
 )
 SEED_LINKS = {f'"https://example.com/{key}"' for key in ("sample_tokyo_writer", "midnight_can", "wallrunner")}
-# Calls to Rust via generated bindings are allowed. Catch Swift redefinitions.
-DOMAIN_DECL = re.compile(
-    r"\b(?:func|let|var)\s+\x60?(?:compute_?visibility|wetness_?bps|haversine_?m|"
-    r"clamp_?ratio_?bps|(?:geo_?)?cell_?key|make_?external_?link|sticker_?refill|fingerprint_?slap)\b", re.I
+# Match definitions, including typed closures and computed properties. Ordinary
+# stored fields and assignments from generated Rust calls may use these names.
+DOMAIN_NAME = (
+    r"`?(?:compute_?(?:visibility|lighting_?state|wall_?freshness)|wetness_?bps|haversine_?m|"
+    r"clamp_?ratio_?bps|(?:geo_?)?cell_?key|make_?external_?link|normalize_?heading|"
+    r"heading_?delta|within_?radius_?approx|is_?valid_?key|can_?claim_?drop)\b`?"
 )
-# SPEC-03 lifespan weights are a recognizable decision even under another Swift name.
-LIFESPAN = re.compile(r"\b168\s*\+\s*6\s*\*[^;\n{}]{1,120}?\+\s*12\s*\*")
+DOMAIN_DECL = re.compile(
+    rf"\bfunc\s+{DOMAIN_NAME}|\b(?:let|var)\s+{DOMAIN_NAME}"
+    r"(?:\s*:\s*[^={};\n]+)?\s*(?:=\s*)?\{", re.I
+)
+SSOT_LABEL = re.compile(
+    r"(?<![a-z0-9])(?:Graffix[\s_-]+AR|Spray(?:[\s_-]+Engine)?|GFXC|(?:Rust|Graffix)[\s_-]*(?:Core|コア)|"
+    r"Wall[\s_-]+Renderer|UniFFI)[\s_*-]+v\d+(?![a-z0-9])|"
+    r"\blegacy\s+v\d+(?:/v?\d+)*(?![a-z0-9])|"
+    r"(?:docs/|\.\./)?(?:concept/VISION|design/phase2)\.md|SHIBUYA-FUN-PROJECT", re.I
+)
+REACTION_HEAT = re.compile(r"\b50\s*\*[^;\n{}]{1,120}?\+\s*125\s*\*")
 SWIFT_TOKEN = re.compile(r'//[^\n]*|/\*|(?P<hash>#*)("{3}|")')
 
 
@@ -93,9 +104,9 @@ def swift_errors(path):
     for match in DOMAIN_DECL.finditer(code):
         line = code.count("\n", 0, match.start()) + 1
         yield f"{path.relative_to(ROOT)}:{line}: {match[0]} belongs in Rust"
-    for match in LIFESPAN.finditer(code):
+    for match in REACTION_HEAT.finditer(code):
         line = code.count("\n", 0, match.start()) + 1
-        yield f"{path.relative_to(ROOT)}:{line}: use the verified SPEC-03 lifespan decision"
+        yield f"{path.relative_to(ROOT)}:{line}: use the SPEC-03 reaction heat decision"
 
 
 def hash_errors(directory, pins):
@@ -178,13 +189,26 @@ def check():
     for path in sorted(docs.rglob("*")):
         if path.name.casefold().endswith(".pdf") and (path.is_file() or path.is_symlink()):
             yield f"{path.relative_to(ROOT)}: PDF files must stay out of published documentation"
-    archive = docs / "concept"
-    if archive.is_symlink() or (archive.exists() and not archive.is_dir()):
-        yield "docs/concept: the optional historical archive must be a directory"
-    elif archive.is_dir():
-        for path in archive.iterdir():
-            if path.name != "VISION.md" or not path.is_file() or path.is_symlink():
-                yield f"{path.relative_to(ROOT)}: unexpected entry in the historical archive"
+    # Include untracked working files so authors can run the check before staging.
+    paths = subprocess.check_output(
+        ["git", "ls-files", "-co", "--exclude-standard", "-z", "--", "*.md", "*.swift", "*.rs",
+         "docs/product", "docs/architecture", "docs/specs", "docs/verification"],
+        cwd=ROOT,
+    ).decode().split("\0")
+    swift_paths = []
+    for name in filter(None, paths):
+        path = ROOT / name
+        if not path.is_file():
+            continue
+        if SSOT_LABEL.search(name):
+            yield f"{name}: use the canonical document name"
+        source = path.read_bytes().decode("utf-8", errors="replace")
+        for match in SSOT_LABEL.finditer(source):
+            line = source.count("\n", 0, match.start()) + 1
+            yield f"{name}:{line}: use the canonical product or document name ({match[0]})"
+        if path.suffix == ".swift" and name != "Graffix-AR/Generated/graffix_core.swift":
+            if Path(name).parts[0] not in {"Graffix-ARTests", "Graffix-ARUITests"}:
+                swift_paths.append(path)
     kit_errors = list(hash_errors(ROOT / "scripts/pdd", KIT))
     if kit_errors:
         yield from kit_errors
@@ -219,15 +243,8 @@ def check():
         deps[0]["source"] == REGISTRY,
     )):
         yield "graffix-verified: the only dependency must be unconditional, exactly pinned crates.io vstd"
-    paths = subprocess.check_output(
-        ["git", "ls-files", "-co", "--exclude-standard", "-z", "--", "*.swift"], cwd=ROOT
-    ).decode().split("\0")
-    for name in filter(None, paths):
-        path = Path(name)
-        if name == "Graffix-AR/Generated/graffix_core.swift" or any(p.endswith("Tests") for p in path.parts[:-1]):
-            continue
-        if (ROOT / path).is_file():
-            yield from swift_errors(ROOT / path)
+    for path in swift_paths:
+        yield from swift_errors(path)
 
 
 if __name__ == "__main__":

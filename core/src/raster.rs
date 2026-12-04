@@ -173,7 +173,7 @@ impl PaintLayer {
         p[3] = a + p[3] * (1.0 - a);
     }
 
-    /// One v2 dab. Dabs smaller than ~a pixel are widened to stay visible,
+    /// One elliptical dab. Dabs smaller than ~a pixel are widened to stay visible,
     /// with alpha scaled down so the deposited paint stays the same.
     pub fn stamp_dab(&mut self, dab: &Dab, paint: Paint) {
         let v = self.view;

@@ -1,60 +1,51 @@
-# Graffix AR アーキテクチャ
+# Graffix AR のアーキテクチャ
 
-作品の意味は Rust が決める。Swift はセンサー・OS・GPU・利用者との境界を担当する。Wall と Practice Wall は入力元だけを交換し、保存・表示・再生に同じ作品と Engine を使う。W0 で稼働する証明の範囲はストローク最終時刻。以下は後続 Wave が守る依存方向である。
+一本の線から、壁面への合成、端末の振動、翌日の再生までを追跡できる構造にする。Graffix Core が作品の状態と時間を所有する。Spray Engine はその中の物理・ラスタライザであり、Wall Renderer は端末の光・深度と画素を合わせる。作品は GFXC に保存する。
 
-```mermaid
-flowchart TD
-  E["E · SwiftUI / Wall・Lens・Map・Blackbook"] --> C["C · Adapters / UniFFI"]
-  IO["ARKit / CoreMotion / Practice 入力"] --> C
-  C --> B["B · graffix-core / Engine・Work・LiveRaster"]
-  B --> A["A · graffix-verified / pure kernels"]
-  B --> OUT["FrameOutputF / DirtyPatchF / SensoryFrameF"]
-  OUT --> D["D · RealityKit・Metal / AVAudioEngine・Core Haptics"]
-  D --> E
-  C --> R["WorkRepository"]
-  R --> L["Local / Seeded Street Gallery / 将来の remote"]
-  F["F · Xcode / Simulator / 実機"] -. 検査 .-> E
-  F -. 受入 .-> D
-```
+## 6層と4つの検査境界
 
-| 層 | 所有物 | 主な検査 |
+| 層 | 所有する処理・配置 | 受け渡す値 |
 |---|---|---|
-| A 純粋な決定 | `core/crates/graffix-verified`。整数・列・状態の契約。時計、浮動小数、乱数源、I/O を持ち込まない | Verus 全入力、変異、seed 安定性 |
-| B 組立・状態 | `graffix-core`。センサー値の検査・量子化、履歴、レイヤー、codec、ラスタ、写真以外の再生計画 | unit/integration。後続で Kani / Proptest / Miri |
-| C 言語・ネイティブ境界 | `ffi.rs` と生成コード、AR セッション、保存、位置、外部アプリ起動。秒/ms・符号・optional・エラーを明示 | 両 iOS slice、生成差分、adapter fixture |
-| D 描画・感覚 | 壁クアッドとシェーダー、音源ノード・触覚プレイヤー。GPU/音声資源の所有と終了処理 | バッファの比較・仮想出力・実機官能 |
-| E SwiftUI | ナビゲーション、ローカライズ、表示状態、アクセシビリティ。ドメイン状態は Engine の値を反映 | architecture guard、ViewModel テスト、画面 E2E |
-| F 配布・実行 | Xcode プロジェクト、XCFramework、CI、SDK と実機の組合せ | 署名なし build、Simulator の xcresult、実機記録 |
+| A　検証カーネル | `core/crates/graffix-verified`。境界の整数演算・決定・キー言語、Verus | 前提を最小にした公開 exec。`smoke` は既に本番時刻加算に結線 |
+| B　Graffix Core | `core/src/{engine,spray,canvas,raster,live,serialize,scene,timelapse,work,geo}.rs` と収集規則。センサー量子化、履歴、Spray Engine、GFXC、repository の純粋な遷移 | 解決済み mark、二面の差分、感覚イベント・判定 |
+| C　UniFFI | `ffi.rs` と export された Rust record/object、生成 Swift、XCFramework 両 arm64 slice | 値・単位・エラーを保持する生成 ABI |
+| D　壁・音・触覚 | Metal/RealityKit Wall Renderer、AVAudioEngine、Core Haptics、ARKit・深度・照度・位置 adapter | フレーム番号で同期する壁、合成済み映像、音・振動 |
+| E　薄い Swift 6 UI | MainActor の Street / Spray / Map / Feed & Profile、権限、永続 I/O、ナビゲーション、共有 | 利用者操作を C に送り、結果を日本語・AX で表示 |
+| F　受入 | 固定センサーの Simulator、実機の許諾壁・屋外・物理出力 | SHA、fixture、画像・動画、観察票 |
 
-**4 つの継ぎ目**。X1（A→B）は登録 wrapper の必須呼出と禁止式を S2C guard で検査。X2（B↔C）は v3 fixture と Swift bindings の byte drift・型変換を検査。X3（D/E↔実出力）は同じ入力列を仮想壁で再生し、現地で追跡、音、振動を観察。X4（source→artifact）は lock、生成コード、iOS/sim の arm64 slice とアプリのリンクを CI で確認する。[検証マトリクス](../verification/ACCEPTANCE_MATRIX.md)
-
-## 壁の更新と転送
-
-現行 `LiveRaster` は塗った部分だけを再ラスタ化するが、`renderLiveCanvas()` は全 RGBA を渡し、シェルが CGImage で全体を更新する。W1 は変更部分を `DirtyPatchF` として公開する。基準密度 256 px/m、最長辺 2048 px、画像左上が原点、右が壁の +u、下が −v。2048² RGBA8 の全面転送は 16 MiB であり、実機の転送時間は別に測る。
-
-1. `PaintSurface` は premultiplied sRGB RGBA8 と補助面 RGBA8（Metal `rgba8Unorm`、4 B/画素。R＝wetness、G＝metallic、B＝Fluo emissive、A＝255 予約）を同じ座標に保持する。StrokeTiming と同じ canvas time（u32 ms）を使い、タイムラプスは再生位置に対応する canvas time、Lens は常に乾燥済み（R=0）とする。各評価時刻に W1 が材質・塗布時刻から補助値を生成し、乾燥中の領域も dirty に含める。風化は作品全体の uniform、露出・グレインは表示側の演出とする。
-2. `DirtyPatchF` は `base_revision, revision: u64`、`full_replace: bool`、面の幅・高さ・矩形 `x,y,w,h: u32`、配置フレーム、色と補助のバイト列を持つ。半開区間、行は密詰め。`w≤W−x`、`h≤H−y` を加算前に確認し、両面のバイト長はともに `4wh`（GPU 転送元の行 stride は adapter で必要に応じ整列）。revision は surface revision。paint 更新と乾燥再評価の各回で1増やす。未評価・変更なしは NoChange、再評価して量子化後の bytes が同じなら空矩形の patch で新 revision のみ通知する。空キャンバスへの遷移は Clear(revision)。u64 枯渇時は新しい surface session を作り全面から再同期する。書き換え・範囲変更・undo・履歴欠落は同一 revision の全面画像を取り直す。
-3. 受け手は一度に一件だけ転送する。base が最後に適用した revision と一致した部分更新だけを受け入れ、差分の飛びや転送失敗は全面要求。古い完了は捨て、成功後だけ revision を進める。両面を同じ command buffer の完了で公開する。LowLevelTexture の置換先が別バッファなら既存面をコピーまたは保持済みの全面から復元してから、差分を blit する。
-4. Wave 2 で `LowLevelTexture` とシェーダーを SDK でコンパイルし、部分更新後の矩形外に同じ画素が残ることを試験する。W2-A は早期に3–9秒の乾燥再転送を計測し、最終塗布時刻から shader で wetness を導く試作と、同じ時刻での画素・転送 bytes・フレーム時間を比較する。対応経路が使えなければ CPU ミラーに同じ patch を反映し、Metal 合成済みテクスチャを `PhysicallyBasedMaterial` に反映する。どちらも作品の色・順序・保存データは同一。[Apple LowLevelTexture](https://developer.apple.com/documentation/realitykit/lowleveltexture)
-
-## 作品リポジトリ
-
-`WorkRepository` は Swift の I/O 境界。`list(cell?, cursor?) → Page<WorkIndexEntry>`、`body(id) → WorkBody`、`commit(command, expectedRevision, operationID) → Receipt` を契約とする。索引には ID・title・セル・作者公開鍵・作成時刻・反応・アンカー種別を置く。本文は GFXC と別レコードの WallAnchor。地図の一覧で全作品をデコードしない。
-
-- **Local** は既存の `Documents/works/<id>.json` と `.gfxc` を読み、位置なし旧作も一覧に残す。保存時は本文と台帳を同一世代へ書き、成功した index の切替を commit 点にする。中断後は最後の確定世代から読む。重複 operationID には同じ receipt を返す。世代違いは Conflict で再読込する。
-- **Seeded Street Gallery** は署名や許諾を装わない架空作品の読み取り専用カタログ。反応等の端末差分は Local に持つ。ID は source と組にし、実在ピンとの衝突を防ぐ。Demo・練習用の台帳とファイルは通常作品から分ける。
-- **Remote** は将来の実装点。ページングと書込競合は同じ契約を使い、公開時に壁の許諾・署名・通報/非表示・枠の再検証をサーバーで行う。F1 鍵一覧・移動履歴は要求に含めない。セル問い合わせから地域を推測できる点も公開前の審査対象とする。
-
-## 変更の所有者と影響
-
-| 変更 | 一次担当 | 影響する利用者・同時に確認するもの |
+| QA 境界 | 同じ入力で比較するもの | 主な失敗例 |
 |---|---|---|
-| 時間単位・閾値・整数の境界 | W1-A 証明 ∥ W1-B 呼出側 | INTENT・変異・S2C、UI に返る単位、旧作の再生 |
-| GFXC のフィールド・レイヤー参照 | W1-B codec、W1-A 境界 | 旧 fixture・未知 chunk・タイムラプス・共有。識別子を再利用しない |
-| DirtyPatch / 材質面 | W1-B raster ↔ W2-A renderer | 全画素一致・矩形外保持・undo・退避経路・生成 Swift |
-| セッション/仮想入力と時計 | W2-B ↔ W2-A | 同一 tick 列、画面離脱時の停止、W3 の Demo |
-| 作品索引・希少性・公開範囲 | W1-B 契約 ↔ W3 Shell | 世代更新の原子性、位置なし作品、重複操作、プライバシー |
-| 画面・読み上げ・Zine | W3 各タブ | 安定 AX ID、動的文字サイズ、ROOTS 3章のオフライン閲覧、Simulator 画像 |
-| workflow・配布 | 統合担当 | develop と main の head checks、生成差分、独立レビュー |
+| 1　A ↔ B | kernel と登録済み本番 wrapper の境界値、変異・S2C | 結果の捨て置き、引数交換、上限の桁落ち |
+| 2　B ↔ C | 独立 wire fixture、生成 Swift のバイト差分、両 slice のリンク | ID 幅、RGBA 長さ、wire 順序の不一致 |
+| 3　C ↔ D/E | フレーム番号・patch revision・時計を注入して画素、音指令、UI を比較 | 乾燥時の転送漏れ、片面だけの更新、二重獲得 |
+| 4　D/E ↔ F | 同じ経路を仮想壁で再生し、実機で実際の壁・人・音を観察 | 反射の浮き、人物の前後逆転、振動の遅れ |
 
-仕様に影響する修正は参照する SPEC と ADR を先に改訂し、証明済みの意思決定を Swift に複製しない。
+## 壁に塗膜を載せる
+
+1. ARKit の垂直面または Virtual Street Wall の平面から同じ壁ローカルの入力を作る。B の Spray Engine は物理値を A で決定し、層ごとに解決済みの形・色・時刻を記録する。ライブ、練習、Scene、Replay は `raster.rs` の印を使う。
+2. 層ごとに色と表面の2枚を持つ。各 dirty rectangle は半開区間 `[x,x+w)×[y,y+h)`、左上原点、行は +v から −v、列は +u。正の幅・高さ、矩形をテクスチャ内にクリップ。両方とも行優先・密に並べてストライド `4*w`、正確に `4*w*h` B ずつ。B は幅高さを拡幅検査してから乗じる。
+3. 色は線形 RGB の premultiplied RGBA8（`r,g,b≤a`、無色透明は全0）。入力色を sRGB から線形に直して塗り重ね、量子化は最近接・半端切上げ。補助面は `rgba8Unorm`。R=wetness、G=metallic/gloss、B=emissive intensity、A=UV Night-Only mask、各0…255。ここでの A は材質の指定であり被覆率は色面の alpha から読む。湿りは u32 の `FrameOutputF.canvas_ms` で減る。[塗膜の係数](../specs/SPEC-01-spray-and-ink-physics.md)
+4. 同じ tick の塗り・乾燥で変わった画素の和集合を層ごとの最小外接矩形にする。画素または層構成が変わればセッション全体の `revision:u64` を1進め、その世代の `DirtyPatchF.revision` を揃える。乾燥だけでも R が変われば進む。変化なしは空列・同じ revision。undo/redo・消去は新旧の領域を含める。可視性や並びだけの変更も層リストと同じ revision でコミットする。u64 上限ではセッション snapshot を保存して新セッションを開始、同一 session 内で wrap しない。
+5. D は同一世代の全矩形・両面・層リストを検査してから一括適用する。古い世代は破棄、欠番・寸法変更・セッション再接続は全層 snapshot で再構築。部分適用の失敗時も再同期する。乾燥が終わった静止画でテクスチャを送り直さない。環境光・視点が変われば GPU uniform だけを更新する。
+
+### 調光と合成順
+
+壁の撮影色を線形化した `wall`、局所輝度 `Y` と周囲9点平均 `meanY` から `grain=clamp((Y+0.05)/(meanY+0.05),0.6,1.4)` を作る。外周の参照は端画素を複製。露出と壁材の明暗は同じカメラフレームを用いる。仮想壁では同じ位置の生成素材を参照する。以下の係数は色面を0…1、補助面を255、LightingMix を10000で割る。
+
+各表示層を背面から順に `a=color.a`、`reveal=(1-uvMask)+uvMask*uvMix`、`alpha=a*reveal*freshness` とする（freshness は opacity_bps/10000）。`a=0` は透明。`pigment=(color.rgb/a)*grain*ambientMix`。壁法線 N、光 L、視線 V の正規化 half-vector H で `spec=(0.65*metallic+0.35*wetness)*max(0,N·H)^32` とし、層を `dst=dst*(1-alpha)+(pigment+spec)*alpha` で合成する。発光の寄与は `(color.rgb/a)*alpha*emissive*bloomMix`。下の層の発光にも上層の `1-alpha` を掛ける。Plasma の脈動は `0.875+0.125*cos(2π*(canvas_ms%2000)/2000)`、Reduce Motion 時は1。最終発光を足し、半径4 px の分離 Gaussian（σ=2、各軸正規化）を0.35倍して重ねる。露出・出力色空間を揃えて表示する。全ての層の UV を隠しても下地が正しく現れるよう、調光は層の合成前に行う。
+
+人物と壁の距離を同一座標に合わせ、深度付き人物マスクで手前の画素を最後にカメラ色へ戻す。写真・Reel は同じ合成済みターゲットから取得する。LiDAR の sceneDepth と人物 segmentation の可用性は個別に照会する。欠測・非対応時は機能状態を明示して通常の壁表示を続ける。[Apple の人物遮蔽](https://developer.apple.com/documentation/arkit/occluding-virtual-content-with-people)
+
+## StreetRepository
+
+読取 snapshot は端末内作品、オリジナルの世界4都市のショーケース、公開メタデータから組み立てる。書込み adapter は SQLite 等の原子的なストアで権利・receipt・反応・索引を同時更新し、B が返した遷移をそのまま適用する。カタログ更新は一時 snapshot に検証してから置換し、重複 ID・無効な報酬・未検証リンクを拒否する。作者名の変更後も ID と獲得済みの道具は維持。外部配信を追加する箇所は同じ読取・取引インターフェースの adapter。ローカル下書きと非公開位置は同期対象から外す。[公開面](../specs/SPEC-06-ios-experience-uniffi-and-acceptance.md)
+
+## 変更の担当と波及
+
+| 変更 | 決定者・実装 | 同時に照合するもの |
+|---|---|---|
+| 噴射、減衰、鮮度、獲得、地理・key | W1-A はシグネチャ・証明・変異、W1-B は実呼出 | INTENT、差分試験、receipt、S2C 登録 |
+| GFXC・保存・再生・patch | W1-B | golden bytes、旧作品取込、二面の全面再構成、生成 Swift |
+| シェーダ・音源・実缶入力 | W2 | 同じ frame の実壁/仮想壁、人物を含む撮影、GPU/音の実測 |
+| カタログ・SNS・Locker・4画面 | W3 | W1 の repository、AX・オフライン・取消、実機の許可と共有 |
+| 配信 adapter、校正・リリース可否 | W4 と独立 reviewer | 既存作品、権利、現地観察、3 CI の同一 head |

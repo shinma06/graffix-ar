@@ -468,7 +468,7 @@ impl Engine {
         }
     }
 
-    /// Serialize the canvas (GFXC v3, with stroke timing). Upload-ready for
+    /// Serialize the canvas with stroke timing. Upload-ready for
     /// later phases.
     pub fn serialize_canvas(&self) -> Vec<u8> {
         let s = self.state.lock().unwrap();

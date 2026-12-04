@@ -99,7 +99,7 @@ pub struct SavedWorkInfoF {
     pub width_m: f32,
     pub height_m: f32,
     pub timelapse_duration_ms: u32,
-    /// Timelapse uses recorded timing (v3). False = synthesized from order.
+    /// Timelapse uses recorded timing. False = synthesized from order.
     pub has_recorded_timing: bool,
 }
 
@@ -312,7 +312,7 @@ impl SavedWork {
 
 #[uniffi::export]
 impl SavedWork {
-    /// Decode a saved work (GFXC v1–v3).
+    /// Decode a saved work.
     #[uniffi::constructor]
     pub fn new(bytes: Vec<u8>) -> Result<Arc<Self>, CoreError> {
         let (_frame, strokes, created) =

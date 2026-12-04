@@ -4,7 +4,7 @@
 //! ```text
 //! offset  field
 //! 0       magic "GFXC"                  u32
-//! 4       format version = 3            u16  (v1/v2 payloads still decode)
+//! 4       format version = 3            u16  (historical layouts are readable)
 //! 6       header_len                    u16  (bytes before stroke data)
 //! 8       created_unix_time             u64
 //! 16      has_frame                     u8
@@ -15,28 +15,28 @@
 //! 56      (normal = u x v, not stored)
 //! 56/20   stroke_count                  u32       ("body" starts here)
 //! +4      per stroke: palette_index     u8
-//!         stroke_flags (v3)             u8   bit0 = has_timing
+//!         stroke_flags                  u8   bit0 = has_timing
 //!         reserved                      u8 x 2
 //!         dab_count                     u32
-//!         per dab (v2):                 f32 x 9
+//!         per elliptical dab:           f32 x 9
 //!           u, v, radius_major, radius_minor, rotation,
 //!           gradient_u, gradient_v, opacity, softness
-//!         drip_count                    u32  (v2 only)
+//!         drip_count                    u32  (elliptical layout)
 //!         per drip: u, v, len, width, opacity  f32 x 5
-//!         if has_timing (v3):
+//!         if has_timing:
 //!           start_ms                    u32  canvas time at stroke start
 //!           per dab:  t_ms              u32  offset from start_ms
 //!           per drip: t_ms              u32  offset from start_ms
 //! end-4   crc32 (IEEE) of all preceding bytes   u32
 //! ```
 //!
-//! v1 note: dabs were 4 floats (u, v, radius, opacity) and there were no
-//! drips. v1 data decodes into v2's model as circular dabs (major = minor =
+//! The circular layout used 4 floats (u, v, radius, opacity) and there were no
+//! drips. These marks decode into circular dabs (major = minor =
 //! radius, no gradient, default softness 0.5).
 //!
-//! v2 note: identical to v3 minus timing; the flags byte was reserved (0),
-//! so v2 strokes decode as untimed (`timing: None`) and the timelapse
-//! synthesizes a schedule for them. v3 offsets are non-decreasing per
+//! In the untimed elliptical layout the flags byte was reserved (0),
+//! so its strokes decode as untimed (`timing: None`) and the timelapse
+//! synthesizes a schedule for them. Recorded offsets are non-decreasing per
 //! stroke; anything else is rejected as corrupt.
 //!
 //! Strokes are pure wall-local geometry relative to `frame`; nothing in the
@@ -56,7 +56,7 @@ const HEADER_LEN: u16 = 20;
 const MAX_STROKES: usize = 4096;
 const MAX_DABS_PER_STROKE: usize = 1 << 20;
 const MAX_DRIPS_PER_STROKE: usize = 1 << 20;
-/// Default edge softness for v1 dabs (which carried no softness field).
+/// Default edge softness for circular dabs (which carried no softness field).
 const V1_SOFTNESS: f32 = 0.5;
 
 pub fn encode(canvas: &Canvas, created_unix_time: u64) -> Vec<u8> {
@@ -171,7 +171,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Option<PlaneFrame>, Vec<Stroke>, u64), St
     let mut strokes = Vec::with_capacity(stroke_count.min(1024));
     for _ in 0..stroke_count {
         let palette_index = r.u8()?;
-        // Pre-v3 this byte was reserved (written as 0).
+        // In untimed layouts this byte was reserved (written as 0).
         let raw_flags = r.u8()?;
         let flags = if version >= 3 { raw_flags } else { 0 };
         let _reserved = r.bytes(2)?;
@@ -196,7 +196,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Option<PlaneFrame>, Vec<Stroke>, u64), St
                     softness: r.f32()?.clamp(0.0, 1.0),
                 }
             } else {
-                // v1: a soft disc — maps to a circle in the v2 model.
+                // A soft disc maps to an ellipse with equal axes.
                 let radius = r.f32()?.clamp(0.0, 10.0);
                 let opacity = r.f32()?.clamp(0.0, 1.0);
                 Dab::circle(uv, radius, opacity, V1_SOFTNESS)
@@ -213,8 +213,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Option<PlaneFrame>, Vec<Stroke>, u64), St
             }
             dabs.push(dab);
         }
-        // Drips exist only in v2+; v1 strokes never saturated (model had no
-        // oversaturation tracking at all).
+        // Only the elliptical layout records drips.
         let mut drips = Vec::new();
         if version >= 2 {
             let drip_count = r.u32()? as usize;
@@ -451,8 +450,8 @@ mod tests {
         assert!(decode(&bad).is_err());
     }
 
-    /// Hand-rolled v1 bytes (4-float dabs, no drip section) matching the old
-    /// wire format — proves saved v1 works still load.
+    /// Hand-rolled circular-layout bytes (4-float dabs, no drip section) matching the old
+    /// wire format — exercises loading existing works.
     fn encode_v1(dabs: &[(f32, f32, f32, f32)]) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&MAGIC.to_le_bytes());
@@ -485,7 +484,7 @@ mod tests {
         let s = &strokes[0];
         assert_eq!(s.palette_index, 2);
         assert_eq!(s.dabs.len(), 2);
-        // v1 disc -> v2 circle: major == minor == old radius.
+        // A circular stamp retains its radius on both axes.
         let d = &s.dabs[0];
         assert!((d.radius_major - 0.05).abs() < 1e-7);
         assert_eq!(d.radius_major, d.radius_minor);
@@ -495,7 +494,7 @@ mod tests {
         assert!(s.drips.is_empty());
     }
 
-    /// Hand-rolled v2 bytes (9-float dabs, drip section, reserved stroke
+    /// Hand-rolled untimed bytes (9-float dabs, drip section, reserved stroke
     /// bytes, no timing) written independently of `encode`.
     fn encode_v2() -> Vec<u8> {
         let mut out = Vec::new();
@@ -546,7 +545,7 @@ mod tests {
         assert_eq!(d.gradient, Vec2::new(0.0, 1.0));
         assert_eq!(d.softness, 0.3);
         assert_eq!(strokes[1].drips[0].len, 0.12);
-        // Re-saving a v2 work upgrades it to v3 without inventing timing.
+        // Re-saving preserves the absence of recorded timing.
         let mut c = Canvas::new();
         c.replace(None, strokes.clone());
         let v3 = encode(&c, created);
@@ -607,8 +606,8 @@ mod tests {
 
     #[test]
     fn v2_ignores_stroke_flag_byte() {
-        // A v2 writer always left the byte reserved; even if it is nonzero,
-        // v2 data must not be read as having a timing block.
+        // The untimed writer always left the byte reserved; even if it is nonzero,
+        // untimed data must not be read as having a timing block.
         let mut bytes = encode_v2();
         let first_stroke = HEADER_LEN as usize + 4;
         bytes[first_stroke + 1] = STROKE_HAS_TIMING;

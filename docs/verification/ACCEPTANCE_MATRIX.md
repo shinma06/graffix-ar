@@ -1,38 +1,37 @@
-# 検証・受入マトリクス
+# Graffix AR 受入マトリクス
 
-各行は **W0 で実行できるゲート**、**導入予定 Wave** または **実機待ち** を明記する。結果は対象 commit、コマンド、対象機種/SDK、試行回数とともに PR に残す。CI の成功で実機欄を埋めない。
+提出物の各結果に commit SHA、入力、期待値、実測値、再試行数を付ける。下表の「稼働」は既存のゲート、「予定」は導入を担う Wave を表す。現在の Simulator 4件は作品詳細の回帰試験である。
 
-## 機械で判定する条件
+## 機械で合否を決める
 
-| 境界 | いつ・何を動かすか | 合格条件と証跡 |
+| 対象・状態 | 入力と観測 | 合格条件・証跡 |
 |---|---|---|
-| A / X1 | W0 `pdd-check.py --config docs/pdd/pdd-kit.json` | exact vstd の manifest/lock 一致、anti-cheat 0件。引数なし相当のこのモードは静的検査 |
-| A | W0 同コマンドに `--verify --mutations --seeds 1..20` | kernel 全体のエラー0、verified 数が floor 以上、全変異を指定 witness の証明失敗で検出、rlimit-only 0、20/20 seeds。CI job summary と artifact の receipt |
-| A→B | W0 `pdd-s2c-guard.py --config docs/pdd/pdd-kit.json` と `--self-test` | 本番 `end_ms` から kernel への必須呼出、再実装の禁止式0件。呼出削除・結果破棄・引数の置換で失敗し、Rust 側で wrapper と kernel の境界値を直接照合する |
-| A/E | W0 `python3 scripts/check-architecture.py` | unsafe 禁止、Cargo の依存元・checksum、各 kernel の変異3種・公開 exec の結線登録、全 Swift ターゲットの既知 domain 宣言・リンク、docs 配下の PDF 混入と vendor 4点の SHA を検査。任意の意味的な複製の発見には別途レビュー |
-| B | W0 `cargo test --locked --workspace`、Clippy と iOS 両ターゲット check | 既存描画・旧 codec・再生と新 smoke が成功。ignored の性能プローブは別記 |
-| B | W1 Kani bounded harness | 短い任意 byte 列の cursor、clip、premultiplied `r,g,b≤a`。各 harness の最大長・unwind と実結果を記録 |
-| B | W1 Proptest | v3/v4 往復、増分/全面の二面一致、undo→redo、台帳の任意操作列。不合格 seed を保存し再実行 |
-| B/C | W1 Miri | 対象を OS/FFI を除く純 Rust の reader と patch 組立に限定。選択した tests で未定義動作の診断0。対象と nightly を記録 |
-| C/F / X2・X4 | W0 XCFramework → committed Swift の差分 → Xcode device/sim build | 両 arm64 slice、公開 ABI と生成コードの整合、アプリのコンパイル・リンク |
-| C/D/E | W2–3 `Graffix-ARTests` 新設 | 偽 clock・store・音出力で権限取消、セッション破棄、台帳再試行、同一 frame、停止を assert |
-| E/F | W0 `Graffix-ARUITests`（iOS 27 Simulator） | シード v2/v3 の一覧と詳細、scene・シーク・速度の4ケース。CI は xcresult と画像添付を保存 |
-| E/F / X3 | W2–3 同 suite を拡張 | Practice 3材、Finger Write 移動、Sticker 消費・取消、Lens Demo の風化・反応・曲・撮影、Map、Blackbook 1080p、ROOTS 3章のオフライン閲覧・外部起動0回。各状態の値を検査し、固定入力のスクリーンショットを xcresult に添付して視認 |
+| Verus・変異　稼働 | pinned Verus/vstd、静的 anti-cheat、`--self-test` と `--verify --mutations --seeds 1..20` | smoke の exec と呼出側定理が floor 以上、error 0、各変異が指定 witness で落ち、rlimit-only 0、全 seed 緑。receipt 添付 |
+| S2C=0　稼働 | `pdd-s2c-guard.py`、同 self-test、production wrapper と kernel の境界差分 | 登録済み時刻加算の引数・呼出・戻り値の違反0。W1 の新規入口は実際の配線後に追加 |
+| Architecture & SSOT Guard　稼働 | `scripts/check-architecture.py`、vendor 4 SHA、Cargo.lock、patch 禁止、各 module の3種変異・公開関数、Swift 所有境界、資料名・PDF | 本番呼出や普通の Swift の値束縛は通過。独自計算宣言・禁止名称・大文字拡張子の PDF を含む作業コピーは失敗 |
+| Rust　稼働 | locked workspace test、Clippy 全 target/feature、aarch64 iOS/device と sim check | 現行描画・保存・再生・地図・wrapper の回帰成功。ignored の性能プローブは件数を別記 |
+| XCFramework・Xcode　稼働 | 両 slice 生成、生成 Swift 差分検査、device と Simulator 汎用ビルド | コンパイル・リンク成功、生成物がバイト一致 |
+| Graffix-ARUITests　稼働 | iOS 27 Simulator。固定作品の一覧、Scene の照明/材質/距離、時刻付きの再生・シーク・速度、時刻のない作品の再生 | 既存4件すべて成功。各試行とスクリーンショットを xcresult に保存 |
+| Kani　W1 予定 | GFXC の cursor/length、矩形 clip、色の premultiply に小さな有界 harness | 上限・unwind・探索条件とともに panic/overflow/越境0を報告 |
+| Proptest　W1 予定 | ランダムな GFXC 往復・破損、二面の差分対全面、undo/redo、照度単調性、二重請求、許可 key | 固定 golden も併用。失敗 seed を保存し縮小した反例を再現 |
+| Miri　W1 予定 | 純 Rust の reader と raster/patch 組立の選択テスト | 対象と toolchain を記録し未定義動作診断0。GPU/FFI は別ゲート |
+| Graffix-ARTests　W2–3 予定 | 偽 clock/store/音・触覚 adapter、二面の長さ、世代の欠落、権限取消、共有の取消、同時 claim | 同じ frame の音/触覚、停止後の出力0、古い非同期結果の無効化、再起動後に receipt は1件 |
+| Day/Night の Simulator 画像　W2 予定 | 同一の stroke・時刻・視点で Virtual Street Wall の3素材×3照明。下地→Matte→UV を重ねて乾燥・undo→redo | 各状態の AX 値・二面の bytes・基準画像を検査して xcresult に添付。Day の UV は下地一致、Dusk は中間、Night は全発光。乾燥 tick で色面不変・R 低下・世代更新 |
+| 全4体験 E2E　W2–3 予定 | カメラ拒否→仮想壁→保存・再生。Map→Street→現地 claim→Locker→装備。Feed→Profile→Scene→Timelapse。人物 fixture で AR Reel→取消/共有 | 保存スナップショット、同一 WorkId、重複0、許可先1件、クレジットとマスクの画像。動画をデコードして SPEC-06 の寸法・fps・長さ・完成画を照合 |
+| カタログ・配信　W3–4 予定 | 全4都市の権利記録・報酬・作者リンク、端末オフライン、公開取消・取込失敗 | 権利未確認の素材は同梱しない。全都市を閲覧でき、私的な位置を送らず原本を保持 |
 
-新規領域の受入ではテスト名と witness、画像の作品 ID・時刻・seed を対応づける。スクリーンショットだけの成功や、限定された Miri 実行から全入力の安全性を主張しない。
+## 実機で記録する
 
-## 実機で人が記録する条件
+すべて実機待ち。許可された壁で、端末・OS build・アプリ SHA・素材・照明条件・合否を記録する。観察用映像から無関係な顔・位置を除く。
 
-すべて **実機待ち**。受入者は LiDAR 搭載 iPhone の機種・iOS build・アプリ SHA・場所の条件・合否と観察メモを記録する。位置・人の顔を公開ログに残さず、位置許可や共有は利用者の意図に従う。
-
-| 対象 | 操作・比較 | 合格観察 |
+| 実機対象 | 操作 | 合格観察 |
 |---|---|---|
-| ARKit 垂直面・壁ロック | 明るい壁・模様の少ない壁で面を選び側方へ移動。一度遮蔽し復帰 | 誤った面に自動で描き足さず、再調整できる。UV 上下左右と垂れが正しい |
-| LiDAR sceneDepth | 対象面との距離を変え、深度あり・欠測・遮蔽で表示を比較 | 欠測を明示、過去値で噴射を続けない。cm 誤差は距離ごとに実測値として記載 |
-| 屋外 ARGeoTracking | 現地で availability と tracking 状態を記録。対応・非対応で同じ作品を再訪 | B 昇降格・A 手動補正が成立。ずれと再取得時間を測って記録 |
-| 光沢・GPU | Matte/Chrome を斜めから表示、乾燥・太い塗り・undo で矩形境界を観察 | 色の二重合成・パッチ外消失・不自然な継ぎ目なし。機種別の転送量/フレーム時間を記録 |
-| Core Haptics / CoreMotion | 缶振り、キャップ、押下・離す、タブ切替、着信相当の割込み | rattle/hiss の開始終了と手応えの対応。切替後に鳴動が残らない |
-| 物理スピーカー | 複数音量で振りと噴射の重奏、消音、ヘッドホン抜き差し | 不快なクリックや音割れの有無を記録。無音時も HUD で操作完了 |
-| 利用者操作 | 屋外徒歩導線、通知拒否、VoiceOver、大きい文字、共有キャンセル | 街に注意を戻せる、個人情報を意図せず共有しない、代替操作が可能 |
+| ARKit 垂直面 | 壁を選んで側方移動し、一度追跡を失って戻す | 塗膜が凹凸に沿い、別面に描き足さない。再調整で同じ作品を再発見 |
+| LiDAR sceneDepth と人物遮蔽 | 実測距離を変え、手前・奥を人が横切るシーンを Photo と Reel でも確認 | 前の人は壁画を隠し、奥の人は隠さない。深度欠測で勝手に噴射しない。距離誤差を記録 |
+| 屋外 ARGeoTracking | 対応地域で再訪し、非対応・圏外・権限拒否も試す | A/B の切替、手動の補正、観測したずれ・再取得時間を記録 |
+| Wall Renderer | 朝夕のコンクリート・煉瓦・シャッターで艶と陰影を斜めから観察 | 濡れ→乾き、粒子・反射・UV の読みやすさ、発光境界と人物の輪郭に浮き・継ぎ目がない |
+| Core Haptics と物理スピーカー | 振り、圧、キャップ、距離を変え、離す・割込・ミュート・出力切替 | 打音と hiss を区別できる。同一 frame を基準に実遅延とフレーム周期を測り1フレーム以内。停止後の鳴動・音割れなし |
+| 実缶への技能移行 | 許諾壁で経験者の監督下、練習前後で同じ距離の線・フレア・静止点を実缶で描く | 距離に伴う幅、傾きの上下差、速度による薄まり、余剰による垂れを別々に記録。事前に比較条件を固定し、結果を校正に戻す |
+| 街での利用 | 明暗の切替、徒歩案内、VoiceOver・大きい文字、周囲の人物を含む共有の中止 | 必要な操作を文字か読み上げで選べ、キャンセルと権限取消が反映される |
 
-未実施、権限不足、非対応地域はその状態のまま記す。不合格は層の担当に戻し、同じ条件で再観察する。
+独立 reviewer は同じ head の `Verus PDD and architecture`、`Rust core (Linux)`、`iOS app (Xcode)` を照合する。予定・実機待ちを機械ゲートの合格数に含めない。

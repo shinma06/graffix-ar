@@ -1,4 +1,4 @@
-//! The spray-can model, v2: two modes (casual presets / real physics), cap
+//! The spray-can model: two modes (casual presets / real physics), cap
 //! selection, incidence-angle ellipses, speed thinning, can-shake speckle,
 //! and drip triggering. Dabs are spaced along a stroke as before.
 //!

@@ -1,6 +1,6 @@
 //! Drawing timelapse: the order and replay time of every mark in a work.
 //!
-//! v3 works carry recorded per-mark timing (`StrokeTiming`); pre-v3 works do
+//! Timed works carry recorded per-mark timing (`StrokeTiming`); other works do
 //! not, so their schedule is synthesized from stroke order at a steady dab
 //! rate. Long idle pauses (between or inside strokes) are compressed so the
 //! replay shows painting, not waiting.
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn mixed_v2_then_v3_strokes() {
-        // A v2 work loaded, extended with new (timed) strokes, re-saved.
+        // An untimed work loaded, extended with new (timed) strokes, re-saved.
         let tl = Timeline::build(&[
             stroke(2, 0, None),
             stroke(2, 0, timed(5_000, vec![0, 30], vec![])),

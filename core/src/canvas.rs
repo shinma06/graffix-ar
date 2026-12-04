@@ -3,7 +3,7 @@
 use crate::ffi::{ColorF, DabF, DripF, StrokeF};
 use crate::math::{PlaneFrame, Vec2};
 
-/// A single spray stamp on the wall (model v2): an ellipse with a density
+/// A single spray stamp on the wall: an ellipse with a density
 /// gradient toward the near side. Head-on real-mode dabs and all casual
 /// dabs are circles (`radius_major == radius_minor`, zero `gradient`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,7 +22,7 @@ pub struct Dab {
 }
 
 impl Dab {
-    /// A simple soft-disc dab (v1-equivalent shape).
+    /// A simple soft-disc dab.
     pub fn circle(uv: Vec2, radius: f32, opacity: f32, softness: f32) -> Self {
         Self {
             uv,
@@ -59,7 +59,7 @@ pub struct Stroke {
     /// with the stroke).
     pub drips: Vec<Drip>,
     /// When each mark was painted (timelapse replay). `None` for strokes
-    /// loaded from pre-v3 data, which carried no timing.
+    /// loaded without recorded timing.
     pub timing: Option<StrokeTiming>,
 }
 

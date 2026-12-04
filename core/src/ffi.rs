@@ -163,7 +163,7 @@ pub struct SprayStateF {
     pub shake_level: f32,
 }
 
-/// One spray stamp (v2): an ellipse at (u, v) in wall-local meters with a
+/// One spray stamp: an ellipse at (u, v) in wall-local meters with a
 /// density gradient toward the near side.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct DabF {
@@ -207,7 +207,7 @@ pub struct StrokeF {
 }
 
 /// Orthonormal frame the canvas coordinates live in. Strokes are stored
-/// relative to this frame so a saved work can be re-anchored later (phase 2+)
+/// relative to this frame so a saved work can be re-anchored later
 /// by supplying a new world pose for the same wall.
 #[derive(Clone, Copy, Debug, uniffi::Record)]
 pub struct CanvasFrameF {
