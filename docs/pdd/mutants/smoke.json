@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "kernel": "smoke",
+  "mutants": [
+    {
+      "id": "smoke-normal",
+      "kind": "exec",
+      "file": "smoke.rs",
+      "find": "        start + offset\n",
+      "replace": "        start\n",
+      "why": "Drops the final offset.",
+      "witness": "bounded_u32_add"
+    },
+    {
+      "id": "smoke-overflow",
+      "kind": "exec",
+      "file": "smoke.rs",
+      "find": "        u32::MAX\n",
+      "replace": "        0\n",
+      "why": "Wraps a saturated timestamp.",
+      "witness": "bounded_u32_add"
+    },
+    {
+      "id": "smoke-weaken",
+      "kind": "contract",
+      "file": "smoke.rs",
+      "find": "end == if start + offset <= u32::MAX { start + offset } else { u32::MAX as int }",
+      "replace": "end >= start",
+      "why": "Removes exactness from the contract.",
+      "witness": "lemma_bounded_u32_add_result"
+    },
+    {
+      "id": "smoke-strict",
+      "kind": "overclaim",
+      "file": "smoke.rs",
+      "find": "        start <= end,",
+      "replace": "        start < end,",
+      "why": "A zero offset is reachable.",
+      "witness": "lemma_bounded_u32_add_result"
+    }
+  ]
+}

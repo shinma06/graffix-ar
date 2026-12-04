@@ -1,13 +1,8 @@
-# Shibuya Graffix AR
+# Graffix AR
 
-渋谷の壁に、スプレー缶のようにスマートフォンを動かしてデジタル
-グラフィティを描く iOS アプリです。違法な落書きで街の景観を
-損なうのではなく、HIPHOP 文化であるグラフィティをポジティブで
-合法なデジタル表現に移します。
+**iPhone でグラフィティを体験する** iOS アプリです。iPhone を缶のように動かし、AR の壁との距離や角度で線を描き分けます。地域を問わず、街とそこで表現する人を尊重することを設計の軸にしています。
 
-コンセプト: [`docs/concept/SHIBUYA-FUN-PROJECT.pdf`](docs/concept/SHIBUYA-FUN-PROJECT.pdf)、
-追加ビジョン（フェーズ 2/3）: [`docs/concept/VISION.md`](docs/concept/VISION.md)。
-フェーズ 2 設計メモ（提案・オーナー判断待ち）: [`docs/design/phase2.md`](docs/design/phase2.md)。
+Wall・Lens・Map・Blackbook の4体験を設計しています。塗料の質感と乾き、噴射音と触覚で描く手応えを伝えます。Blackbook の「ROOTS」はヒップホップの4要素、許諾のある壁での作法、道具・音楽・作品の寿命を扱うアプリ内完結の小冊子です。以下のフェーズ 1 / 1.5 は現在のアプリで使える機能です。[プロダクト設計](docs/product/PRODUCT_DESIGN.md)・[実装仕様索引](docs/specs/README.md)・[受入表](docs/verification/ACCEPTANCE_MATRIX.md)
 
 **フェーズ 1（本実装）** — ローカルの描画体験:
 壁の認識・ロック → 距離連動スプレー描画 → 撮影して SNS 共有。
@@ -61,13 +56,13 @@
 │  - spray engine v2 (mode/   │
 │    cap/ellipse/drip/shake)  │
 │  - undo/redo/clear          │
-│  - canvas serialization v2  │
+│  - canvas serialization v3  │
 │  - geo: map spots/haversine │
 │    filter+sort              │
 └─────────────────────────────┘
 ```
 
-- **`core/`** — Rust クレート `graffix-core`。`Engine` オブジェクトを
+- **`core/`** — Cargo workspace の `graffix-core` と、Verus で純粋な整数契約を検証する `graffix-verified`。`Engine` オブジェクトを
   UniFFI で Swift に公開。ホストで `cargo test` 可能。UI に依存しない:
   表示文言・並び順・グループ分けは返さず、安定 ID（`BrushPresetF` /
   `SprayCapF` / `SprayColorF` / `SceneLightingF` / `WallMaterialF` /
@@ -84,7 +79,7 @@
 
 ## スプレーモデル v2（2モード制）
 
-描画体験は VISION 仕様どおり 2 モード制。すべてコア (`core/src/spray.rs`)
+現行の描画体験は 2 モード制。すべてコア (`core/src/spray.rs`)
 が計算し、シェルは結果を描画・触覚に流すだけ。
 
 ### カジュアルライト（既定）
@@ -131,7 +126,7 @@
 opacity, softness`。距離推定は v1 と同じく幾何レイ–平面交差 `t` 主 +
 LiDAR 融合（EMA 平滑化）。
 
-## マップ画面（必須機能、VISION #11）
+## マップ画面
 
 アプリは 3 タブ構成: **描く**（AR）/ **マップ** / **作品**。
 
@@ -139,8 +134,7 @@ LiDAR 融合（EMA 平滑化）。
   同梱シードを読み込んでピン＋一覧表示。**現在のデータはすべて
   サンプル／プレースホルダ**（JSON の `notice` と各スポット名にも明記）
   で、実在する公認の壁を示さない。実データを入れるまでは「描いてよい
-  壁」の根拠にしてはいけない。座標は渋谷近辺の例だが、機能は地域
-  非依存（ロジックに地域の前提なし）。
+  壁」の根拠にしてはいけない。表示する座標はサンプルデータに含め、別の地域に差し替えられる。
 - **他人の作品ピン**（紫）— `WorkPinProvider` プロトコル
   （`Graffix-AR/Map/WorkPinProvider.swift`）経由。現在は
   `MockWorkPinProvider` がサンプルピン（作者リンクもプレースホルダ）
@@ -266,7 +260,7 @@ iOS ビュー）を `UIViewRepresentable` 経由で使っている。理由:
 
 ## Mac でのビルド・実行手順
 
-前提: Xcode 26+（iOS 27 SDK）、Rust 1.100+、実機（AR は Simulator 非対応）。
+前提は iOS 27 SDK を備えた Xcode 27、安定版 Rust、AR の受入用実機です。
 
 ```bash
 # 1. iOS ターゲットの追加（初回のみ）
@@ -289,7 +283,7 @@ open Graffix-AR.xcodeproj
 
 **確認済み（Linux ホスト）**
 
-- `cargo test`: 83 テスト全パス（フェーズ 1 の 44 + 1.5 の 39）— レイ–平面交差・点–平面距離、壁
+- コアの単体・統合テストの対象は、レイ–平面交差・点–平面距離、壁
   ロック選択、距離→半径/不透明度の単調性とクランプ、ダブ間隔、
   undo/redo/clear、シリアライズ v2 往復・v1 後方互換・破損検知、
   入射角→楕円軸の単調増大・勾配方向、速度による減衰、
@@ -311,7 +305,7 @@ open Graffix-AR.xcodeproj
 
 **確認済み（GitHub Actions — `.github/workflows/ci.yml`）**
 
-- Linux: `cargo test --locked`、`cargo clippy --all-targets --all-features
+- Linux: `cargo test --locked --workspace`、`cargo clippy --locked --workspace --all-targets --all-features
   -D warnings`、`cargo check --lib` を `aarch64-apple-ios` /
   `aarch64-apple-ios-sim` で。
 - macOS（最新ランナー・最新安定版 Xcode）: `./scripts/build-xcframework.sh`
@@ -354,7 +348,7 @@ xcodebuild test -project Graffix-AR.xcodeproj -scheme Graffix-AR \
 ```
 
 依存更新は Dependabot（`.github/dependabot.yml`）が毎週月曜に
-`core/` の Cargo 依存と GitHub Actions を main 宛 PR で提案する
+`core/` の Cargo 依存と GitHub Actions を develop 宛 PR で提案する
 （UniFFI はバインディング再生成が要るため別 PR）。Rust ツールチェーンは
 CI の `dtolnay/rust-toolchain@stable` が毎回最新安定版を入れるため対象外。
 
@@ -367,7 +361,7 @@ CI の `dtolnay/rust-toolchain@stable` が毎回最新安定版を入れるた�
   （CoreGraphics）描画との見た目の差（softness・グラデーション・
   ドリップ・色/ガンマ・テクスチャの向き）、実機でのフレームレート、
   テクスチャ解像度とメモリは実機確認が必要。
-- - 位置情報許可フロー（プロンプト文言、拒否時のマップ挙動、保存時の
+- 位置情報許可フロー（プロンプト文言、拒否時のマップ挙動、保存時の
   ワンショット測位）は実機確認が必要。
 - 実機 AR: 面検出、LiDAR 深度、描画外観（テクスチャの向き・反転、
   ハイライト表示、楕円ダブの回転方向・勾配方向、ドリップの向き、
@@ -380,10 +374,9 @@ CI の `dtolnay/rust-toolchain@stable` が毎回最新安定版を入れるた�
 
 ## 開発する
 
-開発は Devin が担当します。進め方は [AGENTS.md](AGENTS.md)、プロジェクトの事実は
-[docs/project.md](docs/project.md)、旧運用の保管と戻し方は
-[docs/legacy-ops](docs/legacy-ops/README.md) を参照してください。必須の確認は
-`.github/workflows/ci.yml` の 2 ジョブ（内容は上記「動作確認済み / 未確認」）です。
+作業前に仕様索引と対象 SPEC を読みます。コーディネーターが Entire Trail に目的・担当・PR と検証結果を記録し、worker は作業ブランチから `develop` へ PR を作ります。独立 reviewer が head の Rust・iOS・PDD の3ジョブを確認して統合し、`develop → main` は別 PR で昇格します。自己マージは禁止です。[作業規約](AGENTS.md)・[プロジェクト情報](docs/project.md)
+
+純粋な決定には Verus-First PDD を適用します。INTENT と契約を書き、実行コードを証明し、変異で誤りを検出できることを確認します。S2C=0 ガードは本番 wrapper が証明対象を呼び、登録した禁止式を再実装していないことを検査します。W0 の対象はタイムラプス終了時刻の飽和加算です。[稼働中の契約](docs/pdd/INTENT-001-graffix-verified.md)・[信頼境界](docs/proofs/tcb-axioms.md)
 
 `project.pbxproj` は同期フォルダ group 方式（objectVersion 77）で、
 `Graffix-AR/` 配下のファイルは自動でアプリターゲットに含まれます。

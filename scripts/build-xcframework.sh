@@ -8,7 +8,7 @@
 #
 # Prerequisites (macOS only — this needs Xcode + Rust):
 #   rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-#   Xcode 26+ command line tools selected (xcode-select)
+#   Xcode 27+ command line tools selected (xcode-select)
 #
 # Usage: ./scripts/build-xcframework.sh [--debug]
 

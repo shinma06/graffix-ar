@@ -1,0 +1,55 @@
+{
+  "root": "../..",
+  "kernel_crate": "graffix_verified",
+  "patterns": {
+    "timestamp-add": {
+      "why": "Stroke end time uses the verified saturation decision.",
+      "regex": "\\b(?:saturating_add|checked_add|overflowing_add|wrapping_add)\\s*\\(|\\b(?:start_ms|last)\\b\\s*(?:as\\s+\\w+\\s*)?\\)*\\s*\\+|\\+\\s*(?:last\\b|(?:self\\s*\\.\\s*)?start_ms\\b)|\\bu32\\s*::\\s*MAX\\s*-",
+      "snippets": [
+        "self.start_ms.saturating_add(last)",
+        "u32::MAX - self.start_ms",
+        "last + self.start_ms",
+        "self.start_ms + last",
+        "(self.start_ms as u64) + last as u64",
+        "a + last"
+      ]
+    },
+    "discarded-end": {
+      "why": "The caller returns the verified result.",
+      "regex": "\\blet\\s+_\\w*\\s*=\\s*(?:\\w+\\s*::\\s*)*bounded_u32_add\\b|(?:^|[;{])\\s*(?:\\w+\\s*::\\s*)*bounded_u32_add\\s*\\([^;{}()]*\\)\\s*;",
+      "snippets": [
+        "let _k = bounded_u32_add(a, b)",
+        "{ bounded_u32_add(self.start_ms, last); self.start_ms }"
+      ]
+    },
+    "end-arguments": {
+      "why": "Use the recorded start and final mark offset.",
+      "regex": "\\bbounded_u32_add\\s*\\((?!\\s*self\\s*\\.\\s*start_ms\\s*,\\s*last\\s*,?\\s*\\))",
+      "snippets": [
+        "bounded_u32_add(self.start_ms, 0)"
+      ]
+    }
+  },
+  "wrappers": {
+    "core/src/canvas.rs": {
+      "kernel_module": "smoke",
+      "required_entries": [
+        [
+          "end_ms",
+          "bounded_u32_add"
+        ]
+      ],
+      "forbidden_patterns": [
+        "timestamp-add",
+        "discarded-end",
+        "end-arguments"
+      ],
+      "allowed_snippets": [
+        "{ graffix_verified::smoke::bounded_u32_add(self.start_ms, last) }"
+      ]
+    }
+  },
+  "_project": {
+    "pending_s2c_wiring": []
+  }
+}

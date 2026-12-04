@@ -1,0 +1,11 @@
+{
+  "root": "../..",
+  "name": "graffix-verified",
+  "crate_dir": "core/crates/graffix-verified",
+  "lockfile": "core/Cargo.lock",
+  "mutants_dir": "docs/pdd/mutants",
+  "intent_glob": "docs/pdd/INTENT-*.md",
+  "tcb_doc": "docs/proofs/tcb-axioms.md",
+  "s2c_config": "docs/pdd/s2c-wrappers.json",
+  "min_verified": 2
+}

@@ -1,0 +1,49 @@
+name: PDD
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+concurrency:
+  group: pdd-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verus PDD and architecture
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pdd-verus/*/*.zip
+          key: pdd-verus-archives-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/pdd/verus-toolchain.json', 'scripts/pdd/pdd-install-verus.sh') }}
+      - name: Check architecture and pinned gate sources
+        run: python3 scripts/check-architecture.py
+      - name: Exercise proof checker
+        run: python3 scripts/pdd/pdd-check.py --self-test
+      - name: Check proof sources, lockfile and kernel boundaries
+        run: python3 scripts/pdd/pdd-check.py --config docs/pdd/pdd-kit.json
+      - name: Verify kernel, kill mutants and vary solver seeds
+        run: |
+          python3 scripts/pdd/pdd-check.py --config docs/pdd/pdd-kit.json \
+            --verify --mutations --seeds 1..20 --jobs 2 --receipt "$RUNNER_TEMP/pdd-receipt.md"
+          cat "$RUNNER_TEMP/pdd-receipt.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check production delegation and exercise the guard
+        run: |
+          python3 scripts/pdd/pdd-s2c-guard.py --config docs/pdd/pdd-kit.json
+          python3 scripts/pdd/pdd-s2c-guard.py --config docs/pdd/pdd-kit.json --self-test
+      - name: Upload proof receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pdd-receipt
+          path: ${{ runner.temp }}/pdd-receipt.md
+          if-no-files-found: warn
