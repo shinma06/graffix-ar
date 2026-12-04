@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "kernel": "gfxc_codec",
+  "mutants": [
+    {
+      "id": "cursor-end",
+      "kind": "exec",
+      "file": "gfxc_codec.rs",
+      "find": "if cursor <= limit && len <= limit - cursor",
+      "replace": "if cursor < limit && len <= limit - cursor",
+      "why": "終端の長さ0の読み取りを拒否する。",
+      "witness": "take"
+    },
+    {
+      "id": "block-wrap",
+      "kind": "exec",
+      "file": "gfxc_codec.rs",
+      "find": "if bytes <= limit as u64",
+      "replace": "if (bytes as u32) <= limit",
+      "why": "拡幅積を比較前に切り詰めて上限超過を許す。",
+      "witness": "block_len"
+    },
+    {
+      "id": "cursor-weaken",
+      "kind": "contract",
+      "file": "gfxc_codec.rs",
+      "find": "end == cursor + len && end <= limit",
+      "replace": "cursor <= end && end <= limit",
+      "why": "要求した長さを消費したことを失う。",
+      "witness": "lemma_remaining_bytes"
+    },
+    {
+      "id": "cursor-strict",
+      "kind": "overclaim",
+      "file": "gfxc_codec.rs",
+      "find": "result.is_some() <==> cursor <= limit && len <= limit - cursor",
+      "replace": "result.is_some() <==> cursor <= limit && len < limit - cursor",
+      "why": "残量を使い切る読み取りも成功する。",
+      "witness": "lemma_remaining_bytes"
+    }
+  ]
+}
