@@ -84,7 +84,7 @@ impl StrokeTiming {
             .copied()
             .unwrap_or(0)
             .max(self.drip_ms.last().copied().unwrap_or(0));
-        self.start_ms.saturating_add(last)
+        graffix_verified::smoke::bounded_u32_add(self.start_ms, last)
     }
 }
 
@@ -288,6 +288,30 @@ pub(crate) fn drip_f(d: &Drip) -> DripF {
 mod tests {
     use super::*;
     use crate::math::Vec2;
+
+    #[test]
+    fn end_ms_matches_verified_sum_at_boundaries() {
+        for (start_ms, last) in [
+            (u32::MAX - 1, 1),
+            (1, u32::MAX),
+            (u32::MAX, u32::MAX),
+            (0, 0),
+        ] {
+            let expected = graffix_verified::smoke::bounded_u32_add(start_ms, last);
+            for (dab_ms, drip_ms) in [(vec![last], vec![]), (vec![0], vec![last])] {
+                let timing = StrokeTiming {
+                    start_ms,
+                    dab_ms,
+                    drip_ms,
+                };
+                assert_eq!(timing.end_ms(), expected);
+            }
+        }
+        assert_eq!(
+            StrokeTiming::default().end_ms(),
+            graffix_verified::smoke::bounded_u32_add(0, 0)
+        );
+    }
 
     fn stroke(n: usize) -> Stroke {
         Stroke {

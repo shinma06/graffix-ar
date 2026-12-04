@@ -1,4 +1,4 @@
-//! graffix-core: the Rust engine behind Shibuya Graffix AR.
+//! graffix-core: the Rust engine behind Graffix AR.
 //!
 //! The shell (SwiftUI + RealityKit) feeds ARKit plane/camera/depth input via
 //! `Engine::tick` and renders what the core returns. All spray math, wall

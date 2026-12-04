@@ -1,8 +1,7 @@
 # Dependabot version updates. Owner rule: toolchain and every dependency stay
 # on the latest stable release.
 #
-# Dependabot reads this file only from the default branch (main) and opens PRs
-# against main (no target-branch).
+# Version-update PRs enter the same develop review flow as feature work.
 #
 # Rust toolchain: CI installs it with dtolnay/rust-toolchain@stable, which
 # resolves to the newest stable rustc on every run, and the repo has no
@@ -12,6 +11,7 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: /core
+    target-branch: develop
     schedule:
       interval: weekly
       day: monday
@@ -21,6 +21,9 @@ updates:
       - type:maintenance
     commit-message:
       prefix: core
+    ignore:
+      - dependency-name: "vstd"
+      - dependency-name: "verus_*"
     groups:
       # Everything except UniFFI in one PR. A UniFFI bump usually changes the
       # generated Graffix-AR/Generated/graffix_core.swift, which CI checks
@@ -36,6 +39,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: develop
     schedule:
       interval: weekly
       day: monday

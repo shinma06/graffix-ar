@@ -1,28 +1,35 @@
-# Graffix-AR
+# Graffix AR
 
-iOS app (Shibuya Graffix AR): move the phone like a spray can to paint digital graffiti on real walls. Rust core (`core/`, crate `graffix-core`) exposed through UniFFI to a Swift shell (`Graffix-AR/`, SwiftUI + RealityKit `ARView`), iOS 27 only. Product facts: `docs/project.md`, `README.md`, `docs/concept/` (read-only source of truth).
+Graffix AR is a region-agnostic iOS 27 app for experiencing graffiti on iPhone. The authoritative product design and implementation contracts are `docs/product/PRODUCT_DESIGN.md` and `docs/specs/`. Before changing behavior, read the product design, the spec index and applicable numbered specs, the related ADRs, and `docs/verification/ACCEPTANCE_MATRIX.md`. Product facts and build instructions are in `docs/project.md` and `README.md`.
 
-## Work
+## Work and integration
 
-A Devin parent session delegates one task per child session, reviews the result and integrates it. Entire records the sessions.
+- One coordinator scopes each task to one worker, worktree, feature branch from `develop` and PR targeting `develop`. The coordinator records intent, scope, specs, evidence and findings on the corresponding Entire Trail/change. Keep checkpoints private.
+- A worker may push its own feature branch. Workers never push to `main`, `master` or `develop`, force-push shared branches, or merge. A reviewer independent of the PR author reviews and integrates the green head. This applies to every session and provider, including the coordinator's own PRs.
+- Promote `develop → main` through a separate independently reviewed PR. Require green `Rust core (Linux)`, `iOS app (Xcode)` and `Verus PDD and architecture` for that head. Repair failing checks. Report which gates ran, which planned gates do not yet exist, and which device observations are pending.
+- Stay within task scope. Explain any additional files needed in the PR. Escalate unresolved product choices to the owner with alternatives; use the accepted ADRs for settled decisions.
+- Write PRs, UI, README and engineering docs in Japanese. Agent-only instructions are English. Treat `docs/concept/VISION.md`, when present, as a read-only historical note. Keep original source decks out of the repository and PDFs out of `docs/`. Write and bundle all three ROOTS chapters for offline reading. Never restore pre-rebuild implementations. Historical operations live in `docs/legacy-ops/README.md`.
 
-- One task → one child session → one branch `devin/<slug>` from `main` → one PR into `main`. Children never push to `main`, `master` or `develop`, never force-push and never merge: the parent session reviews and merges into `main` after both required checks are green.
-- No Devin session working on this repository, including sessions the parent did not start, merges a PR it created into `main`, even when CI is green. `main` only receives PRs whose two required checks are green and that the parent session has reviewed and merged.
-- A PR is ready when both `.github/workflows/ci.yml` jobs, `Rust core (Linux)` and `iOS app (Xcode)`, are green on its head. Fix real failures; never weaken a check.
-- Stay inside the files your task names; if you must touch others, keep it minimal and say so in the PR.
-- Product and design decisions the task and the repository do not settle go to the owner: stop and ask with the options instead of guessing.
-- Report what CI verified and what it did not (on-device AR, LiDAR, haptics, UI behaviour).
+## Proof-driven development
+
+Put discrete rules and bounds in `core/crates/graffix-verified` with `#![forbid(unsafe_code)]` and only exactly pinned `vstd`. Before implementing a new rule, write its INTENT and caller-facing contract with minimal preconditions. Verify the same executable code that `graffix-core` calls. Register its production wrapper, forbidden spellings and exec/contract/overclaim mutants. Every S2C wrapper must have boundary differential tests asserting that its production result equals its kernel result, including overflow and empty or zero cases where applicable. Keep the verified-count floor current. Review the receipt and TCB with the spec. S2C=0 is scoped to the registered production entry points.
+
+Keep sensor conversion, pure rendering and orchestration in their assigned layers. The Swift shell handles OS I/O and presentation. Use the existing rasterizer for AR, practice, preview and replay. New persistent formats retain old works and independent wire fixtures. Keep the ordinary Rust toolchain and dependencies stable and current. Update Verus, vstd, rustc for proofs, hashes and lockfile together.
 
 ## Build and test
 
-```bash
-# core/ (any host): what the Linux CI job runs
-cargo test --locked
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo check --locked --lib --target aarch64-apple-ios
-cargo check --locked --lib --target aarch64-apple-ios-sim
+From the repository root:
 
-# repository root (macOS + Xcode): what the iOS CI job runs
+```bash
+python3 scripts/pdd/pdd-check.py --config docs/pdd/pdd-kit.json --verify --mutations --seeds 1..20
+python3 scripts/pdd/pdd-s2c-guard.py --config docs/pdd/pdd-kit.json
+python3 scripts/check-architecture.py
+cargo test --manifest-path core/Cargo.toml --locked --workspace
+cargo clippy --manifest-path core/Cargo.toml --locked --workspace --all-targets --all-features -- -D warnings
+cargo check --manifest-path core/Cargo.toml --locked -p graffix-core --lib --target aarch64-apple-ios
+cargo check --manifest-path core/Cargo.toml --locked -p graffix-core --lib --target aarch64-apple-ios-sim
+
+# macOS + Xcode 27
 ./scripts/build-xcframework.sh
 git diff --exit-code -- Graffix-AR/Generated
 xcodebuild build -project Graffix-AR.xcodeproj -scheme Graffix-AR \
@@ -31,17 +38,8 @@ xcodebuild build -project Graffix-AR.xcodeproj -scheme Graffix-AR \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
 ```
 
-On a Linux host only the core commands run; the macOS CI job is the only Swift compile check. Commit `Graffix-AR/Generated/graffix_core.swift` byte-for-byte as generated (it contains trailing whitespace; stripped copies fail the drift check). When bumping UniFFI, regenerate the bindings; bindgen resolves `cargo metadata` from the working directory, so run it inside `core/` as the script does.
+Commit `Graffix-AR/Generated/graffix_core.swift` byte-for-byte as generated, including trailing whitespace. When bumping UniFFI regenerate inside `core/` as the build script does. The present Simulator suite exercises seeded works detail. Device acceptance covers ARKit vertical planes, LiDAR, outdoor geotracking, physical sound and haptics.
 
-Passing CI does not mean the app works: the only XCTest/UI tests are the works-detail UI tests (`Graffix-ARUITests`, run in CI on an iOS 27 Simulator with seeded fixture works); nothing else in the Swift shell is exercised, and the Simulator has no ARKit world tracking, so on-device AR and haptics acceptance is a human check on a LiDAR iPhone. Say which was verified.
+## Entire Trails and credentials
 
-## Rules
-
-- Computation goes in the Rust core with unit tests; the Swift shell only does I/O (ARKit, sensors, storage, sharing) and rendering. `cargo test` stays green at every push.
-- Keep the toolchain and every dependency on the latest stable release.
-- `docs/concept/` is read-only. Do not reference or restore pre-rebuild code, docs or workflow.
-- User-facing text (PRs, UI, README, docs) is Japanese; agent-only instructions are English.
-- Entire records Devin sessions. In every new worktree run `entire-agent-devin bootstrap --checkpoint-repo shinma06/entire-checkpoints`; checkpoints must only go to the private `checkpoints` remote, never `origin`. `.devin/hooks.v1.json`, `.entire/.gitignore` and `.entire/settings.json` (checkpoint remote pinned to the private `shinma06/entire-checkpoints`) are committed on purpose; `.entire/settings.local.json` stays local.
-- Never commit credentials.
-
-The previous multi-agent operation is preserved; see `docs/legacy-ops/README.md`.
+In a new worktree, enable Entire capture for the active provider using its supported session hooks and the existing private checkpoint remote. Check `entire status --detailed` for the dedicated private `shinma06/entire-checkpoints` destination and `entire session current` for agent capture. If a newer Entire CLI reports a conflict with the already configured dedicated remote, preserve that remote and verify the active agent's hooks/session. Keep `.devin/hooks.v1.json`, `.entire/.gitignore` and `.entire/settings.json` tracked; keep local settings and transcripts out of the app repository. Never send checkpoints to `origin` or commit credentials.
