@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "kernel": "geo_links",
+  "mutants": [
+    {
+      "id": "geo-north-pole",
+      "kind": "exec",
+      "file": "geo_links.rs",
+      "find": "let lon = if lat_e7 == -900_000_000 || lat_e7 == 900_000_000",
+      "replace": "let lon = if lat_e7 == -900_000_000",
+      "why": "北極のセルを経度によって分割する。",
+      "witness": "cell_key"
+    },
+    {
+      "id": "geo-negative-heading",
+      "kind": "exec",
+      "file": "geo_links.rs",
+      "find": "remainder + 36_000",
+      "replace": "remainder + 35_999",
+      "why": "負の方位だけを1 cdegずらす。",
+      "witness": "normalize_heading"
+    },
+    {
+      "id": "geo-reverse-heading",
+      "kind": "exec",
+      "file": "geo_links.rs",
+      "find": "normalize_heading(target - current + 18_000)",
+      "replace": "normalize_heading(current - target + 18_000)",
+      "why": "目標から現在への向きに回転してしまう。",
+      "witness": "heading_delta"
+    },
+    {
+      "id": "geo-radius-sentinel",
+      "kind": "exec",
+      "file": "geo_links.rs",
+      "find": "distance_m != u32::MAX && distance_m <= radius_m",
+      "replace": "distance_m <= radius_m",
+      "why": "無効距離を最大半径で受理する。",
+      "witness": "within_radius_approx"
+    },
+    {
+      "id": "key-reserved",
+      "kind": "exec",
+      "file": "geo_links.rs",
+      "find": "valid_token(kind, key) && (kind > 4 || !is_reserved(key))",
+      "replace": "valid_token(kind, key)",
+      "why": "SNS の予約名を許す。",
+      "witness": "is_valid_key"
+    },
+    {
+      "id": "key-artist",
+      "kind": "exec",
+      "file": "geo_links.rs",
+      "find": "valid_token(19, track) && !is_reserved(artist)",
+      "replace": "valid_token(19, track)",
+      "why": "SoundCloud の先頭 slug に予約名を許す。",
+      "witness": "soundcloud_key"
+    },
+    {
+      "id": "key-linefeed",
+      "kind": "exec",
+      "file": "geo_links.rs",
+      "find": "if !allowed {",
+      "replace": "if !allowed && b != b'\\n' {",
+      "why": "末尾を含む LF を検査から漏らす。",
+      "witness": "valid_token"
+    },
+    {
+      "id": "key-weaken",
+      "kind": "contract",
+      "file": "geo_links.rs",
+      "find": "accepted == key_language(kind, key)",
+      "replace": "key_language(kind, key) ==> accepted",
+      "why": "正しい key の受理だけを要求すると禁止バイトまで通せる。",
+      "witness": "lemma_key_alphabet"
+    },
+    {
+      "id": "geo-positive-antipode",
+      "kind": "overclaim",
+      "file": "geo_links.rs",
+      "find": "==> turn(current, target) == -18_000",
+      "replace": "==> turn(current, target) == 18_000",
+      "why": "正反対の方位を正にすると符号付き最短差の契約に反する。",
+      "witness": "lemma_heading_destination"
+    }
+  ]
+}

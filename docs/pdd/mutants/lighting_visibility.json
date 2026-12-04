@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "kernel": "lighting_visibility",
+  "mutants": [
+    {
+      "id": "lighting-invert",
+      "kind": "exec",
+      "file": "lighting_visibility.rs",
+      "find": "let darkness = 10_000 - ambient_lux.min(1000) as u64 * 10;",
+      "replace": "let darkness = ambient_lux.min(1000) as u64 * 10;",
+      "why": "照度を下げると明るくする。",
+      "witness": "compute_lighting_state"
+    },
+    {
+      "id": "freshness-unpin",
+      "kind": "exec",
+      "file": "lighting_visibility.rs",
+      "find": "let opacity = if pinned_drop {",
+      "replace": "let opacity = if pinned_drop && hours == 0 {",
+      "why": "経過1時間から開催中の pin の効果を失う。",
+      "witness": "compute_wall_freshness"
+    },
+    {
+      "id": "lighting-weaken",
+      "kind": "contract",
+      "file": "lighting_visibility.rs",
+      "find": "mix.uv_bps == vstd::math::min(10_000, vstd::math::max(0, 2 * night - 5000))",
+      "replace": "mix.uv_bps <= 10_000",
+      "why": "UV の範囲だけでは暗化に対する単調性を導けない。",
+      "witness": "lemma_darkening"
+    },
+    {
+      "id": "lighting-strict",
+      "kind": "overclaim",
+      "file": "lighting_visibility.rs",
+      "find": "dark.ambient_bps <= light.ambient_bps,",
+      "replace": "dark.ambient_bps < light.ambient_bps,",
+      "why": "同じ環境や整数丸めで同じ反射係数に達する。",
+      "witness": "lemma_darkening"
+    }
+  ]
+}

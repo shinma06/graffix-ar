@@ -50,6 +50,26 @@
     }
   },
   "_project": {
-    "pending_s2c_wiring": []
+    "pending_s2c_wiring": [
+      "spray_physics::distance_gain",
+      "spray_physics::agitation",
+      "spray_physics::deposition",
+      "spray_physics::flare_cone",
+      "spray_physics::drip_step",
+      "spray_physics::wetness",
+      "spray_physics::sensory",
+      "gfxc_codec::take",
+      "gfxc_codec::block_len",
+      "lighting_visibility::compute_lighting_state",
+      "lighting_visibility::compute_wall_freshness",
+      "drop_collection::can_claim_drop",
+      "drop_collection::unlock_reward",
+      "drop_collection::has_entitlement",
+      "geo_links::cell_key",
+      "geo_links::normalize_heading",
+      "geo_links::heading_delta",
+      "geo_links::within_radius_approx",
+      "geo_links::is_valid_key"
+    ]
   }
 }

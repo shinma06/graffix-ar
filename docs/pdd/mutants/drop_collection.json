@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "kernel": "drop_collection",
+  "mutants": [
+    {
+      "id": "claim-end",
+      "kind": "exec",
+      "file": "drop_collection.rs",
+      "find": "else if now_ms >= drop_end_ms",
+      "replace": "else if now_ms > drop_end_ms",
+      "why": "開催期間の終了時刻ちょうどを含める。",
+      "witness": "can_claim_drop"
+    },
+    {
+      "id": "unlock-toggle",
+      "kind": "exec",
+      "file": "drop_collection.rs",
+      "find": "UnlockResult { owned: owned | mask, status }",
+      "replace": "UnlockResult { owned: owned ^ mask, status }",
+      "why": "重複獲得で既存の権利を外す。",
+      "witness": "unlock_reward"
+    },
+    {
+      "id": "entitlement-slot",
+      "kind": "exec",
+      "file": "drop_collection.rs",
+      "find": "(1u64 << (32 * kind + slot))) != 0",
+      "replace": "(1u64 << slot)) != 0",
+      "why": "cap の枠を同じ番号の ink に割り当てる。",
+      "witness": "has_entitlement"
+    },
+    {
+      "id": "claim-weaken",
+      "kind": "contract",
+      "file": "drop_collection.rs",
+      "find": "ClaimDecision::Eligible => valid && !claimed && start <= now < end && distance <= radius",
+      "replace": "ClaimDecision::Eligible => valid && !claimed && start <= now < end",
+      "why": "開催中でも遠い位置で Eligible を許す。",
+      "witness": "lemma_eligible_window"
+    },
+    {
+      "id": "unlock-invalid-retry",
+      "kind": "overclaim",
+      "file": "drop_collection.rs",
+      "find": "id < 64 ==> second.status == UnlockStatus::AlreadyOwned",
+      "replace": "id <= 64 ==> second.status == UnlockStatus::AlreadyOwned",
+      "why": "無効な64番は何回更新しても InvalidReward になる。",
+      "witness": "lemma_unlock_idempotent"
+    }
+  ]
+}

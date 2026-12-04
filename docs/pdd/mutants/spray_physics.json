@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "kernel": "spray_physics",
+  "mutants": [
+    {
+      "id": "gain-linear",
+      "kind": "exec",
+      "file": "spray_physics.rs",
+      "find": "(400_000_000 / square).min",
+      "replace": "(400_000_000 / d).min",
+      "why": "逆二乗で減衰する距離利得を一次に変更する。",
+      "witness": "distance_gain"
+    },
+    {
+      "id": "shake-half-life",
+      "kind": "exec",
+      "file": "spray_physics.rs",
+      "find": ".saturating_sub(dt_ms as u64 / 2)",
+      "replace": ".saturating_sub(dt_ms as u64 / 4)",
+      "why": "振りを止めて20秒経過しても残量が残る。",
+      "witness": "agitation"
+    },
+    {
+      "id": "deposition-speed",
+      "kind": "exec",
+      "file": "spray_physics.rs",
+      "find": "10_000 - 5 * speed_mm_s.min(1700)",
+      "replace": "10_000 - 4 * speed_mm_s.min(1700)",
+      "why": "同じ速度の一筆を濃くする。",
+      "witness": "deposition"
+    },
+    {
+      "id": "cone-direction",
+      "kind": "exec",
+      "file": "spray_physics.rs",
+      "find": "up_mm: (q + if tilt > 0",
+      "replace": "up_mm: (q + if tilt < 0",
+      "why": "下向きの噴射で上側を広げる。",
+      "witness": "flare_cone"
+    },
+    {
+      "id": "drip-drying",
+      "kind": "exec",
+      "file": "spray_physics.rs",
+      "find": ".saturating_sub(12 * dt_ms as u64)",
+      "replace": ".saturating_sub(11 * dt_ms as u64)",
+      "why": "4000 ms 後に乾いたセルに余りを持ち越す。",
+      "witness": "drip_step"
+    },
+    {
+      "id": "drip-threshold",
+      "kind": "exec",
+      "file": "spray_physics.rs",
+      "find": "count: (total / 48_000)",
+      "replace": "count: (total / 47_999)",
+      "why": "余り47999だけで1本増やす。",
+      "witness": "drip_step"
+    },
+    {
+      "id": "wetness-tick",
+      "kind": "exec",
+      "file": "spray_physics.rs",
+      "find": ".saturating_sub(elapsed / 16)",
+      "replace": ".saturating_sub(elapsed / 15)",
+      "why": "湿りが1 ms早く減る。",
+      "witness": "wetness"
+    },
+    {
+      "id": "sensory-idle",
+      "kind": "exec",
+      "file": "spray_physics.rs",
+      "find": ".saturating_sub(250 * dt_ms as u64)",
+      "replace": ".saturating_sub(125 * dt_ms as u64)",
+      "why": "無サンプル時の余韻が40 msを越える。",
+      "witness": "sensory"
+    },
+    {
+      "id": "drip-weaken",
+      "kind": "contract",
+      "file": "spray_physics.rs",
+      "find": "step.count == s / 48_000 && step.remainder == s % 48_000",
+      "replace": "step.count <= 2 && step.remainder < 48_000",
+      "why": "範囲だけでは乾燥後の負荷の保存を導けない。",
+      "witness": "lemma_drip_conservation"
+    },
+    {
+      "id": "sensory-short-tail",
+      "kind": "overclaim",
+      "file": "spray_physics.rs",
+      "find": "dt >= 40 ==> frame.hiss_bps",
+      "replace": "dt >= 39 ==> frame.hiss_bps",
+      "why": "最大の余韻は39 msでは消えない。",
+      "witness": "lemma_idle_frame"
+    }
+  ]
+}
