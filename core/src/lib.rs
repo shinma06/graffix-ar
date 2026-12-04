@@ -25,12 +25,13 @@ mod timelapse;
 mod wall;
 pub mod work;
 
-use canvas::Canvas;
+pub mod drop_collection;
+pub mod id;
+pub mod import;
+pub mod repository;
+mod showcase;
 
-impl Canvas {
-    /// Bump the revision when dabs are appended to the in-flight stroke (which
-    /// lives outside `self.strokes` until the stroke commits).
-    pub(crate) fn bump_dabs(&mut self) {
-        self.bump();
-    }
-}
+#[cfg(test)]
+mod boundary_tests;
+#[cfg(test)]
+mod properties;

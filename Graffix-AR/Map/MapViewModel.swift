@@ -48,7 +48,7 @@ enum LegalWallSeed {
                 position: GeoPointF(lat: seed.latitude, lon: seed.longitude),
                 title: seed.title,
                 subtitle: seed.subtitle,
-                authorUrl: nil
+                authorLink: nil
             )
         }
     }
@@ -82,7 +82,7 @@ final class MapViewModel {
         legalWalls + otherWorkPins + worksStore.works.compactMap { worksStore.mapSpot(for: $0) }
     }
 
-    /// 近い順 — 一覧表示用。位置未取得でも入力順で全件返る（コア側の挙動）。
+    /// 近い順 — 一覧表示用。位置未取得でも ID 順で全件返る（コア側の挙動）。
     var sortedSpots: [MapSpotF] {
         visibleMapSpots(
             spots: spots,
@@ -104,7 +104,7 @@ final class MapViewModel {
     /// 現在地からの距離ラベル（"350 m" / "1.2 km"）。位置未取得なら nil。
     func distanceText(to spot: MapSpotF) -> String? {
         guard let here = location.geoPoint else { return nil }
-        let meters = haversineM(a: here, b: spot.position)
+        guard let meters = try? haversineM(a: here, b: spot.position) else { return nil }
         return meters < 1000
             ? String(format: "%.0f m", meters)
             : String(format: "%.1f km", meters / 1000)

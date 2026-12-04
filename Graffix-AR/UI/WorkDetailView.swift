@@ -66,12 +66,14 @@ struct WorkDetailView: View {
 
     private func load() async {
         do {
-            let bytes = try store.canvasBytes(for: record)
+            let stored = try store.canvas(for: record)
             let loaded = try await Task.detached(priority: .userInitiated) {
-                try SavedWork(bytes: bytes)
+                try SavedWork(bytes: stored.bytes)
             }.value
             work = loaded
-            info = loaded.info()
+            var summary = loaded.info()
+            summary.hasRecordedTiming = stored.recorded
+            info = summary
         } catch {
             loadError = error.localizedDescription
         }
@@ -172,11 +174,11 @@ private struct ScenePreviewSection: View {
             guard !Task.isCancelled else { return }
             let work = work, scene = scene, meters = distance, size = Self.imageSize
             let raster = await Task.detached(priority: .userInitiated) {
-                work.renderScene(scene: scene,
+                try? work.renderScene(scene: scene,
                                  framing: .viewingDistance(meters: meters),
                                  width: size.width, height: size.height)
             }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let raster else { return }
             image = UIImage(raster: raster)
             viewWidthM = raster.viewWidthM
         }
@@ -218,7 +220,7 @@ private struct TimelapsePlayerSection: View {
     let info: SavedWorkInfoF
 
     /// タイムラプスは作品が見やすい明るい白壁で再生する。
-    private static let scene = SceneConfigF(lighting: .overcast, material: .plaster, wallColor: nil)
+    private static let scene = SceneConfigF(lighting: .day, material: .concrete, wallColor: nil)
     private static let imageSize = (width: UInt32(800), height: UInt32(600))
     private static let speeds: [Double] = [1, 2, 4, 8]
 
@@ -329,9 +331,10 @@ private struct TimelapsePlayerSection: View {
         let tMs = UInt32(max(0, min(ms, Double(UInt32.max))))
         let replay = replay, scene = Self.scene, size = Self.imageSize
         let raster = await Task.detached(priority: .userInitiated) {
-            replay.renderFrame(tMs: tMs, scene: scene, framing: .fitWork,
+            try? replay.renderFrame(tMs: tMs, scene: scene, framing: .fitWork,
                                width: size.width, height: size.height)
         }.value
+        guard !Task.isCancelled, let raster else { return }
         image = UIImage(raster: raster)
         progress = work.timelapseProgress(tMs: tMs)
     }

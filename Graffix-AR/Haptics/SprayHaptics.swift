@@ -1,7 +1,7 @@
 import CoreHaptics
 import Foundation
 
-/// Core Haptics driver fed entirely by the core's `SprayStateF` — the shell
+/// Core Haptics driver fed by the frame's AudioSensoryF and SprayStateF — the shell
 /// plays what the engine reports, it never invents spray state.
 ///
 /// - While `spraying`: a continuous pattern runs, intensity = normalized
@@ -37,26 +37,28 @@ final class SprayHaptics {
     // MARK: - Continuous spray
 
     /// Called once per applied frame with the core's spray truth.
-    func updateSpray(_ state: SprayStateF) {
+    func updateSpray(_ state: SprayStateF, audio: AudioSensoryF) {
         guard supported else { return }
+        if audio.rattleBps > 0 { rattle(level: Float(audio.rattleBps) / 10_000) }
+        let intensity = Float(audio.hapticBps) / 10_000
         if state.spraying, !spraying {
-            startSpray(state)
+            startSpray(state, intensity: intensity)
         } else if state.spraying {
-            modulate(state)
+            modulate(state, intensity: intensity)
         } else if spraying {
             stopSpray()
         }
         spraying = state.spraying
     }
 
-    private func startSpray(_ state: SprayStateF) {
+    private func startSpray(_ state: SprayStateF, intensity: Float) {
         guard let engine else { return }
         try? engine.start()
         let event = CHHapticEvent(
             eventType: .hapticContinuous,
             parameters: [
                 CHHapticEventParameter(parameterID: .hapticIntensity,
-                                       value: max(state.flow, 0.05)),
+                                       value: intensity),
                 CHHapticEventParameter(parameterID: .hapticSharpness,
                                        value: state.density),
             ],
@@ -69,12 +71,12 @@ final class SprayHaptics {
         try? player.start(atTime: CHHapticTimeImmediate)
     }
 
-    private func modulate(_ state: SprayStateF) {
+    private func modulate(_ state: SprayStateF, intensity: Float) {
         guard let sprayPlayer else { return }
         try? sprayPlayer.sendParameters(
             [
                 CHHapticDynamicParameter(parameterID: .hapticIntensityControl,
-                                         value: max(state.flow, 0.05),
+                                         value: intensity,
                                          relativeTime: 0),
                 CHHapticDynamicParameter(parameterID: .hapticSharpnessControl,
                                          value: state.density,
@@ -83,7 +85,8 @@ final class SprayHaptics {
             atTime: CHHapticTimeImmediate)
     }
 
-    private func stopSpray() {
+    func stopSpray() {
+        spraying = false
         try? sprayPlayer?.stop(atTime: CHHapticTimeImmediate)
         sprayPlayer = nil
     }
@@ -92,7 +95,7 @@ final class SprayHaptics {
 
     /// カラカラ: the mixing ball rattling inside the can — a burst of sharp
     /// transients like the ball hitting the can walls.
-    func rattle() {
+    private func rattle(level: Float) {
         guard supported, let engine else { return }
         try? engine.start()
         var events: [CHHapticEvent] = []
@@ -101,7 +104,7 @@ final class SprayHaptics {
                 eventType: .hapticTransient,
                 parameters: [
                     CHHapticEventParameter(parameterID: .hapticIntensity,
-                                           value: i % 2 == 0 ? 0.8 : 0.55),
+                                           value: level * (i % 2 == 0 ? 0.8 : 0.55)),
                     CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.9),
                 ],
                 relativeTime: TimeInterval(i) * 0.085))

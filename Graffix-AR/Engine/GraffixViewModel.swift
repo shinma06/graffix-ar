@@ -54,7 +54,7 @@ final class GraffixViewModel {
         }
     }
 
-    var cap: SprayCapF = .standard {
+    var cap: SprayCapF = .nyFat {
         didSet {
             engine.setCap(cap: cap)
             // キャップ交換のクリック感。
@@ -122,7 +122,7 @@ final class GraffixViewModel {
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
         // Haptics run from core truth: on/off, flow, density.
-        haptics.updateSpray(out.spray)
+        haptics.updateSpray(out.spray, audio: out.audio)
 
         if out.canvasDirty {
             renderCanvas()
@@ -140,25 +140,26 @@ final class GraffixViewModel {
     }
 
     func unlock() {
+        haptics.stopSpray()
         engine.unlock()
     }
 
     func undo() {
-        _ = engine.undo()
+        _ = try? engine.undo()
         renderCanvas()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
     }
 
     func redo() {
-        _ = engine.redo()
+        _ = try? engine.redo()
         renderCanvas()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
     }
 
     func clearCanvas() {
-        engine.clear()
+        try? engine.clear()
         renderCanvas()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
@@ -177,12 +178,14 @@ final class GraffixViewModel {
 
     func stopShakeDetection() {
         shakeDetector.stop()
+        engine.stopSensory()
+        haptics.stopSpray()
+        spraying = false
     }
 
     /// Device-shake gesture: rattle the can in the core and the hands.
     private func canShaken() {
         engine.shake()
-        haptics.rattle()
     }
 }
 

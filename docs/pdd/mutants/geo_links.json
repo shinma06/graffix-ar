@@ -75,6 +75,15 @@
       "witness": "lemma_key_alphabet"
     },
     {
+      "id": "key-reserved-artist-contract",
+      "kind": "contract",
+      "file": "geo_links.rs",
+      "find": "    &&& !reserved(key.take(sep))\n",
+      "replace": "",
+      "why": "SoundCloud の先頭 slug に予約名を認めるよう文法を弱める。",
+      "witness": "lemma_key_kinds"
+    },
+    {
       "id": "geo-positive-antipode",
       "kind": "overclaim",
       "file": "geo_links.rs",

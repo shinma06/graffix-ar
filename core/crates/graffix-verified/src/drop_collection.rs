@@ -98,6 +98,26 @@ pub proof fn lemma_eligible_window(
 {
 }
 
+pub proof fn lemma_claim_precedence(
+    start: u64,
+    end: u64,
+    now: u64,
+    distance: u32,
+    radius: u32,
+    claimed: bool,
+    result: ClaimDecision,
+)
+    requires
+        claim_result(start, end, now, distance, radius, claimed, result),
+    ensures
+        result == ClaimDecision::InvalidDrop <==> !(start < end && 1 <= radius <= 500),
+        result == ClaimDecision::AlreadyClaimed <==> start < end && 1 <= radius <= 500 && claimed,
+        result == ClaimDecision::Upcoming ==> now < start,
+        result == ClaimDecision::Ended ==> now >= end,
+        distance == u32::MAX ==> result != ClaimDecision::Eligible,
+{
+}
+
 pub open spec fn unlock_result(owned: u64, id: u8, result: UnlockResult) -> bool {
     if id >= 64 {
         result.owned == owned && result.status == UnlockStatus::InvalidReward

@@ -50,12 +50,12 @@ final class WallCanvasRenderer {
             return
         }
         renderTask = Task { [weak self] in
-            let image = await Task.detached(priority: .userInitiated) {
-                engine.renderLiveCanvas()
-            }.value
+            let result = await Task.detached(priority: .userInitiated) {
+                try engine.renderLiveCanvas()
+            }.result
             guard let self else { return }
             self.renderTask = nil
-            self.present(image)
+            if case let .success(image) = result { self.present(image) }
             if self.renderPending {
                 self.renderPending = false
                 self.requestCanvasRender(engine: engine)

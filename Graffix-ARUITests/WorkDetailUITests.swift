@@ -11,20 +11,20 @@ final class WorkDetailUITests: XCTestCase {
 
     func testWorksListShowsSeededWorks() {
         launchAndOpenWorksTab()
-        let v3 = app.buttons["worksList.row.\(WorkFixtures.timedV3.id)"]
-        let v2 = app.buttons["worksList.row.\(WorkFixtures.legacyV2.id)"]
-        XCTAssertTrue(v3.waitForExistence(timeout: 10))
-        XCTAssertTrue(v2.exists)
-        XCTAssertTrue(app.staticTexts[WorkFixtures.timedV3.title].exists)
-        XCTAssertTrue(app.staticTexts[WorkFixtures.legacyV2.title].exists)
+        let recorded = app.buttons["worksList.row.\(WorkFixtures.recorded.id)"]
+        let reconstructed = app.buttons["worksList.row.\(WorkFixtures.reconstructed.id)"]
+        XCTAssertTrue(recorded.waitForExistence(timeout: 10))
+        XCTAssertTrue(reconstructed.exists)
+        XCTAssertTrue(app.staticTexts[WorkFixtures.recorded.title].exists)
+        XCTAssertTrue(app.staticTexts[WorkFixtures.reconstructed.title].exists)
         // 新しい作品が上。
-        XCTAssertLessThan(v3.frame.minY, v2.frame.minY)
+        XCTAssertLessThan(recorded.frame.minY, reconstructed.frame.minY)
         attachScreenshot("01-works-list")
     }
 
     func testSceneOptionsUpdatePreview() {
         launchAndOpenWorksTab()
-        openWork(WorkFixtures.timedV3)
+        openWork(WorkFixtures.recorded)
 
         let preview = app.images["workDetail.scene.preview"]
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
@@ -71,7 +71,7 @@ final class WorkDetailUITests: XCTestCase {
 
     func testTimelapsePlayScrubAndSpeed() {
         launchAndOpenWorksTab()
-        openWork(WorkFixtures.timedV3)
+        openWork(WorkFixtures.recorded)
         selectSegment("workDetail.mode", "タイムラプス")
 
         let preview = app.images["workDetail.timelapse.preview"]
@@ -141,9 +141,9 @@ final class WorkDetailUITests: XCTestCase {
         attachScreenshot("09-timelapse-finished")
     }
 
-    func testLegacyV2WorkScenesAndTimelapse() {
+    func testImportedWorkScenesAndTimelapse() {
         launchAndOpenWorksTab()
-        openWork(WorkFixtures.legacyV2)
+        openWork(WorkFixtures.reconstructed)
 
         let caption = app.staticTexts["workDetail.scene.caption"]
         XCTAssertTrue(caption.waitForExistence(timeout: 10))
@@ -152,7 +152,7 @@ final class WorkDetailUITests: XCTestCase {
         let sceneImage = stableImage(of: scenePreview)
         selectSegment("workDetail.scene.lighting", "夕方")
         _ = changedImage(of: scenePreview, from: sceneImage, after: "照明 → 夕方")
-        attachScreenshot("10-legacy-scene-dusk")
+        attachScreenshot("10-imported-scene-dusk")
 
         selectSegment("workDetail.mode", "タイムラプス")
         let status = app.staticTexts["workDetail.timelapse.status"]
@@ -170,7 +170,7 @@ final class WorkDetailUITests: XCTestCase {
         }
         let preview = app.images["workDetail.timelapse.preview"]
         let startImage = stableImage(of: preview)
-        attachScreenshot("11-legacy-timelapse-start")
+        attachScreenshot("11-imported-timelapse-start")
 
         let play = app.buttons["workDetail.timelapse.playPause"]
         play.tap()
@@ -179,7 +179,7 @@ final class WorkDetailUITests: XCTestCase {
         }
         waitFor(play, "再生終了で自動停止") { $0.label == "再生" }
         _ = changedImage(of: preview, from: startImage, after: "旧形式の再生")
-        attachScreenshot("12-legacy-timelapse-finished")
+        attachScreenshot("12-imported-timelapse-finished")
     }
 
     // MARK: - Navigation

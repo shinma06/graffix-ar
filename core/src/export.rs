@@ -72,8 +72,8 @@ pub struct TimelapseExportPlanF {
 #[uniffi::export]
 pub fn default_timelapse_export_request(speed: f32) -> TimelapseExportRequestF {
     TimelapseExportRequestF {
-        width: 1080,
-        height: 810,
+        width: 1920,
+        height: 1080,
         fps: DEFAULT_FPS,
         speed,
     }
@@ -235,7 +235,7 @@ impl TimelapseExport {
     /// Video frame `index` (0-based) at the plan's size. Rendering in order
     /// is incremental; hold frames (index >= replay frame count) are the
     /// finished work.
-    pub fn render_frame(&self, index: u32) -> RasterImageF {
+    pub fn render_frame(&self, index: u32) -> Result<RasterImageF, crate::ffi::CoreError> {
         let mut cache = self.cache.lock().unwrap();
         self.work
             .render_replay(&mut cache, self.view, self.plan.time_of(index), self.scene)
@@ -245,9 +245,6 @@ impl TimelapseExport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::{Canvas, Dab, Stroke, StrokeTiming};
-    use crate::math::Vec2;
-    use crate::serialize;
     use crate::work::{FramingF, SceneConfigF, SceneLightingF, WallMaterialF};
 
     fn req(fps: u32, speed: f32) -> TimelapseExportRequestF {
@@ -401,36 +398,12 @@ mod tests {
         assert_eq!(Plan::new(1_000, &tiny).bitrate_bps, MIN_BITRATE_BPS);
     }
 
-    fn work() -> Arc<SavedWork> {
-        let mut c = Canvas::new();
-        for k in 0..3u32 {
-            c.commit_stroke(Stroke {
-                palette_index: k as u8 + 2,
-                dabs: (0..10)
-                    .map(|i| {
-                        Dab::circle(
-                            Vec2::new(-0.3 + i as f32 * 0.06, 0.15 * k as f32),
-                            0.05,
-                            0.9,
-                            0.4,
-                        )
-                    })
-                    .collect(),
-                drips: vec![],
-                timing: Some(StrokeTiming {
-                    start_ms: 1_000 * k,
-                    dab_ms: (0..10).map(|i| i * 30).collect(),
-                    drip_ms: vec![],
-                }),
-            });
-        }
-        SavedWork::new(serialize::encode(&c, 0)).unwrap()
-    }
+    use crate::work::tests::work;
 
     fn scene() -> SceneConfigF {
         SceneConfigF {
-            lighting: SceneLightingF::Overcast,
-            material: WallMaterialF::Plaster,
+            lighting: SceneLightingF::Day,
+            material: WallMaterialF::Concrete,
             wall_color: None,
         }
     }
@@ -453,9 +426,9 @@ mod tests {
         assert_eq!(plan.replay_duration_ms, w.info().timelapse_duration_ms);
         assert_eq!((plan.width, plan.height), (96, 72));
 
-        let full = w.render_scene(scene(), FramingF::FitWork, 96, 72);
+        let full = w.render_scene(scene(), FramingF::FitWork, 96, 72).unwrap();
         let frames: Vec<_> = (0..plan.total_frame_count)
-            .map(|i| job.render_frame(i))
+            .map(|i| job.render_frame(i).unwrap())
             .collect();
         assert!(frames.iter().all(|f| (f.width, f.height) == (96, 72)));
         assert_ne!(frames[0].rgba, full.rgba);
@@ -469,7 +442,8 @@ mod tests {
             let t = Plan::new(plan.replay_duration_ms, &small(1.0)).time_of(i as u32);
             let player = work()
                 .replay()
-                .render_frame(t, scene(), FramingF::FitWork, 96, 72);
+                .render_frame(t, scene(), FramingF::FitWork, 96, 72)
+                .unwrap();
             assert_eq!(frames[i].rgba, player.rgba, "frame {i}");
         }
     }
@@ -482,21 +456,24 @@ mod tests {
         let replay = w.clone().replay();
         let mut player = Vec::new();
         for i in 0..n {
-            job.render_frame(i);
+            job.render_frame(i).unwrap();
             player.push(
                 replay
                     .render_frame(i * 20, scene(), FramingF::FitWork, 80, 60)
+                    .unwrap()
                     .rgba,
             );
         }
         let fresh = work().replay();
         for (i, rgba) in player.iter().enumerate() {
-            let want = fresh.render_frame(i as u32 * 20, scene(), FramingF::FitWork, 80, 60);
+            let want = fresh
+                .render_frame(i as u32 * 20, scene(), FramingF::FitWork, 80, 60)
+                .unwrap();
             assert_eq!(*rgba, want.rgba);
         }
         // And re-rendering an earlier export frame (e.g. a retry) is exact.
-        let again = job.render_frame(1);
+        let again = job.render_frame(1).unwrap();
         let fresh_job = work().timelapse_export(small(2.0), scene());
-        assert_eq!(again.rgba, fresh_job.render_frame(1).rgba);
+        assert_eq!(again.rgba, fresh_job.render_frame(1).unwrap().rgba);
     }
 }

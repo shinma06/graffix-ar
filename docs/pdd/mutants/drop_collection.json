@@ -39,6 +39,15 @@
       "witness": "lemma_eligible_window"
     },
     {
+      "id": "claim-invalid-precedence",
+      "kind": "contract",
+      "file": "drop_collection.rs",
+      "find": "ClaimDecision::AlreadyClaimed => valid && claimed,",
+      "replace": "ClaimDecision::AlreadyClaimed => claimed,",
+      "why": "開催情報が無効でも既取得の判断を許し、InvalidDrop の優先順を崩す。",
+      "witness": "lemma_claim_precedence"
+    },
+    {
       "id": "unlock-invalid-retry",
       "kind": "overclaim",
       "file": "drop_collection.rs",

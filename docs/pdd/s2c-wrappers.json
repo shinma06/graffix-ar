@@ -28,6 +28,213 @@
       "snippets": [
         "bounded_u32_add(self.start_ms, 0)"
       ]
+    },
+    "spray-distance-gain-forward": {
+      "why": "spray_distance_gain は distance_gain に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+spray_distance_gain\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?spray_physics\\s*::\\s*distance_gain\\s*\\(\\s*distance_mm\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn spray_distance_gain() { spray_physics::distance_gain(distance_mm.clamp(100, 3000)) }",
+        "fn spray_distance_gain() { let _ = spray_physics::distance_gain(distance_mm); fallback() }"
+      ]
+    },
+    "spray-agitation-forward": {
+      "why": "spray_agitation は agitation に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+spray_agitation\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?spray_physics\\s*::\\s*agitation\\s*\\(\\s*previous\\s*,\\s*impulse\\s*,\\s*dt_ms\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn spray_agitation() { spray_physics::agitation(impulse, previous, dt_ms) }",
+        "fn spray_agitation() { let _ = spray_physics::agitation(previous, impulse, dt_ms); fallback() }"
+      ]
+    },
+    "spray-deposition-forward": {
+      "why": "spray_deposition は deposition に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+spray_deposition\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?spray_physics\\s*::\\s*deposition\\s*\\(\\s*distance_mm\\s*,\\s*speed_mm_s\\s*,\\s*pressure\\s*,\\s*shake\\s*,\\s*cap\\s*,\\s*assisted\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn spray_deposition() { spray_physics::deposition(distance_mm, speed_mm_s, shake, pressure, cap, assisted) }",
+        "fn spray_deposition() { let _ = spray_physics::deposition(distance_mm, speed_mm_s, pressure, shake, cap, assisted); fallback() }"
+      ]
+    },
+    "spray-flare-cone-forward": {
+      "why": "spray_flare_cone は flare_cone に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+spray_flare_cone\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?spray_physics\\s*::\\s*flare_cone\\s*\\(\\s*distance_mm\\s*,\\s*tilt_mdeg\\s*,\\s*cap\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn spray_flare_cone() { spray_physics::flare_cone(distance_mm, tilt_mdeg.abs(), cap) }",
+        "fn spray_flare_cone() { let _ = spray_physics::flare_cone(distance_mm, tilt_mdeg, cap); fallback() }"
+      ]
+    },
+    "spray-drip-step-forward": {
+      "why": "spray_drip_step は drip_step に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+spray_drip_step\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?spray_physics\\s*::\\s*drip_step\\s*\\(\\s*previous\\s*,\\s*flow\\s*,\\s*distance_mm\\s*,\\s*dt_ms\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn spray_drip_step() { spray_physics::drip_step(previous, flow, distance_mm, 16) }",
+        "fn spray_drip_step() { let _ = spray_physics::drip_step(previous, flow, distance_mm, dt_ms); fallback() }"
+      ]
+    },
+    "spray-wetness-forward": {
+      "why": "spray_wetness は wetness に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+spray_wetness\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?spray_physics\\s*::\\s*wetness\\s*\\(\\s*initial\\s*,\\s*painted_ms\\s*,\\s*canvas_ms\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn spray_wetness() { spray_physics::wetness(initial, canvas_ms, painted_ms) }",
+        "fn spray_wetness() { let _ = spray_physics::wetness(initial, painted_ms, canvas_ms); fallback() }"
+      ]
+    },
+    "spray-sensory-forward": {
+      "why": "spray_sensory は sensory に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+spray_sensory\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?spray_physics\\s*::\\s*sensory\\s*\\(\\s*flow\\s*,\\s*gain\\s*,\\s*impulse\\s*,\\s*cap\\s*,\\s*assisted\\s*,\\s*previous_hiss\\s*,\\s*dt_ms\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn spray_sensory() { spray_physics::sensory(flow, gain, impulse, cap, assisted, 0, dt_ms) }",
+        "fn spray_sensory() { let _ = spray_physics::sensory(flow, gain, impulse, cap, assisted, previous_hiss, dt_ms); fallback() }"
+      ]
+    },
+    "spray-physics-copies": {
+      "why": "spray_physics が決める条件や数式を本番ファイルで再実装した場合に検出する。",
+      "regex": "\\b400_?000_?000(?:u64)?\\s*/|(?:/|%)\\s*48_?000\\b|\\bprevious(?:_hiss)?\\s*\\.\\s*saturating_sub\\s*\\(\\s*(?:dt_ms\\s*/\\s*2|250\\s*\\*)|\\bspeed_mm_s\\s*\\.\\s*min\\s*\\(\\s*1_?700\\b|\\b(?:tilt_mdeg|tilt)\\b[^;{}]{0,30}/\\s*30_?000\\b|\\bcanvas_ms\\s*\\.\\s*saturating_sub\\s*\\(\\s*painted_ms\\s*\\)\\s*/\\s*16\\b",
+      "snippets": [
+        "400_000_000u64 / (d * d)",
+        "total % 48_000",
+        "previous.saturating_sub(dt_ms / 2)",
+        "previous_hiss.saturating_sub(250 * dt_ms)",
+        "speed_mm_s.min(1700) * 5",
+        "tilt_mdeg.unsigned_abs() / 30_000",
+        "canvas_ms.saturating_sub(painted_ms) / 16"
+      ]
+    },
+    "take-end-forward": {
+      "why": "take_end は take に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+take_end\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?gfxc_codec\\s*::\\s*take\\s*\\(\\s*cursor\\s*,\\s*len\\s*,\\s*limit\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn take_end() { gfxc_codec::take(cursor, limit, len) }",
+        "fn take_end() { let _ = gfxc_codec::take(cursor, len, limit); fallback() }"
+      ]
+    },
+    "checked-block-len-forward": {
+      "why": "checked_block_len は block_len に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+checked_block_len\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?gfxc_codec\\s*::\\s*block_len\\s*\\(\\s*count\\s*,\\s*stride\\s*,\\s*limit\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn checked_block_len() { gfxc_codec::block_len(count, stride, u32::MAX) }",
+        "fn checked_block_len() { let _ = gfxc_codec::block_len(count, stride, limit); fallback() }"
+      ]
+    },
+    "gfxc-codec-copies": {
+      "why": "gfxc_codec が決める条件や数式を本番ファイルで再実装した場合に検出する。",
+      "regex": "\\b(?:cursor|self\\s*\\.\\s*pos)\\s*(?:\\.\\s*(?:checked_add|saturating_add|wrapping_add|overflowing_add)\\s*\\(\\s*len\\b|\\+\\s*len\\b)|\\b(?:count\\s*(?:\\*\\s*stride\\b|\\.\\s*(?:checked_mul|wrapping_mul|saturating_mul)\\s*\\(\\s*stride\\b)|stride\\s*\\*\\s*count\\b)",
+      "snippets": [
+        "cursor.checked_add(len)",
+        "self.pos + len",
+        "count.checked_mul(stride)",
+        "stride * count"
+      ]
+    },
+    "lighting-for-scene-forward": {
+      "why": "lighting_for_scene は compute_lighting_state に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+lighting_for_scene\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?lighting_visibility\\s*::\\s*compute_lighting_state\\s*\\(\\s*ambient_lux\\s*,\\s*sun_elevation_mdeg\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn lighting_for_scene() { lighting_visibility::compute_lighting_state(ambient_lux.min(1000), sun_elevation_mdeg) }",
+        "fn lighting_for_scene() { let _ = lighting_visibility::compute_lighting_state(ambient_lux, sun_elevation_mdeg); fallback() }"
+      ]
+    },
+    "freshness-for-wall-forward": {
+      "why": "freshness_for_wall は compute_wall_freshness に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+freshness_for_wall\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?lighting_visibility\\s*::\\s*compute_wall_freshness\\s*\\(\\s*created_at_ms\\s*,\\s*heart_count\\s*,\\s*fire_count\\s*,\\s*pinned_drop\\s*,\\s*now_ms\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn freshness_for_wall() { lighting_visibility::compute_wall_freshness(now_ms, heart_count, fire_count, pinned_drop, created_at_ms) }",
+        "fn freshness_for_wall() { let _ = lighting_visibility::compute_wall_freshness(created_at_ms, heart_count, fire_count, pinned_drop, now_ms); fallback() }"
+      ]
+    },
+    "lighting-visibility-copies": {
+      "why": "lighting_visibility が決める条件や数式を本番ファイルで再実装した場合に検出する。",
+      "regex": "/\\s*3_?600_?000\\b|\\b(?:heart_count|hearts)\\s*\\*\\s*50\\b|\\b(?:fire_count|fires)\\s*\\*\\s*125\\b|\\b(?:ambient_lux|lux)\\s*\\.\\s*min\\s*\\(\\s*1_?000\\s*\\)\\s*\\*\\s*10\\b",
+      "snippets": [
+        "age_ms / 3_600_000",
+        "heart_count * 50",
+        "fires * 125",
+        "ambient_lux.min(1000) * 10"
+      ]
+    },
+    "claim-decision-forward": {
+      "why": "claim_decision は can_claim_drop に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+claim_decision\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?drop_collection\\s*::\\s*can_claim_drop\\s*\\(\\s*drop_start_ms\\s*,\\s*drop_end_ms\\s*,\\s*now_ms\\s*,\\s*distance_m\\s*,\\s*radius_m\\s*,\\s*already_claimed\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn claim_decision() { drop_collection::can_claim_drop(drop_start_ms, drop_end_ms, now_ms, radius_m, distance_m, already_claimed) }",
+        "fn claim_decision() { let _ = drop_collection::can_claim_drop(drop_start_ms, drop_end_ms, now_ms, distance_m, radius_m, already_claimed); fallback() }"
+      ]
+    },
+    "apply-unlock-forward": {
+      "why": "apply_unlock は unlock_reward に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+apply_unlock\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?drop_collection\\s*::\\s*unlock_reward\\s*\\(\\s*owned\\s*,\\s*reward_id\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn apply_unlock() { drop_collection::unlock_reward(owned, reward_id.min(63)) }",
+        "fn apply_unlock() { let _ = drop_collection::unlock_reward(owned, reward_id); fallback() }"
+      ]
+    },
+    "is-entitled-forward": {
+      "why": "is_entitled は has_entitlement に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+is_entitled\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?drop_collection\\s*::\\s*has_entitlement\\s*\\(\\s*owned\\s*,\\s*kind\\s+as\\s+u8\\s*,\\s*slot\\s*\\.\\s*0\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn is_entitled() { drop_collection::has_entitlement(owned, slot.0, kind as u8) }",
+        "fn is_entitled() { let _ = drop_collection::has_entitlement(owned, kind as u8, slot.0); fallback() }"
+      ]
+    },
+    "drop-collection-copies": {
+      "why": "drop_collection が決める条件や数式を本番ファイルで再実装した場合に検出する。",
+      "regex": "\\bdrop_start_ms\\s*>=\\s*drop_end_ms\\b|\\bnow_ms\\s*(?:<\\s*drop_start_ms|>=\\s*drop_end_ms)\\b|\\bdistance_m\\s*>\\s*radius_m\\b|\\b(?:1(?:_?u64)?\\s*(?:<<|\\.\\s*(?:checked_shl|wrapping_shl)\\s*\\())|\\bowned\\s*[|&^]\\s*mask\\b",
+      "snippets": [
+        "drop_start_ms >= drop_end_ms",
+        "now_ms >= drop_end_ms",
+        "distance_m > radius_m",
+        "1u64 << reward_id",
+        "owned | mask"
+      ]
+    },
+    "work-cell-key-forward": {
+      "why": "work_cell_key は cell_key に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+work_cell_key\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?geo_links\\s*::\\s*cell_key\\s*\\(\\s*lat_e7\\s*,\\s*lon_e7\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn work_cell_key() { geo_links::cell_key(lon_e7, lat_e7) }",
+        "fn work_cell_key() { let _ = geo_links::cell_key(lat_e7, lon_e7); fallback() }"
+      ]
+    },
+    "normalized-heading-forward": {
+      "why": "normalized_heading は normalize_heading に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+normalized_heading\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?geo_links\\s*::\\s*normalize_heading\\s*\\(\\s*input_cdeg\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn normalized_heading() { geo_links::normalize_heading(input_cdeg.abs()) }",
+        "fn normalized_heading() { let _ = geo_links::normalize_heading(input_cdeg); fallback() }"
+      ]
+    },
+    "signed-heading-delta-forward": {
+      "why": "signed_heading_delta は heading_delta に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+signed_heading_delta\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?geo_links\\s*::\\s*heading_delta\\s*\\(\\s*current_cdeg\\s*,\\s*target_cdeg\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn signed_heading_delta() { geo_links::heading_delta(target_cdeg, current_cdeg) }",
+        "fn signed_heading_delta() { let _ = geo_links::heading_delta(current_cdeg, target_cdeg); fallback() }"
+      ]
+    },
+    "in-map-radius-forward": {
+      "why": "in_map_radius は within_radius_approx に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+in_map_radius\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?geo_links\\s*::\\s*within_radius_approx\\s*\\(\\s*distance_m\\s*,\\s*radius_m\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn in_map_radius() { geo_links::within_radius_approx(distance_m.min(radius_m), radius_m) }",
+        "fn in_map_radius() { let _ = geo_links::within_radius_approx(distance_m, radius_m); fallback() }"
+      ]
+    },
+    "validate-external-key-forward": {
+      "why": "validate_external_key は is_valid_key に元の引数を指定順で渡し、その結果を返す。",
+      "regex": "\\bfn\\s+validate_external_key\\s*\\([^{;]*\\{(?!\\s*(?:graffix_verified\\s*::\\s*)?geo_links\\s*::\\s*is_valid_key\\s*\\(\\s*kind\\s*,\\s*key\\s*,?\\s*\\)\\s*\\})",
+      "snippets": [
+        "fn validate_external_key() { geo_links::is_valid_key(kind, key.trim_ascii()) }",
+        "fn validate_external_key() { let _ = geo_links::is_valid_key(kind, key); fallback() }"
+      ]
+    },
+    "geo-links-copies": {
+      "why": "geo_links が決める条件や数式を本番ファイルで再実装した場合に検出する。",
+      "regex": "(?:%|rem_euclid\\s*\\()\\s*36_?000\\b|(?:\\brow\\s*\\*\\s*36_?000\\b|/\\s*100_?000\\b)|\\bdistance_m\\s*<=\\s*radius_m\\b|\\b(?:key|handle)\\s*\\.\\s*(?:is_ascii|trim_ascii|eq_ignore_ascii_case)\\s*\\(",
+      "snippets": [
+        "input_cdeg.rem_euclid(36_000)",
+        "row * 36000 + col",
+        "column / 100_000",
+        "distance_m <= radius_m",
+        "key.trim_ascii()"
+      ]
     }
   },
   "wrappers": {
@@ -47,29 +254,173 @@
       "allowed_snippets": [
         "{ graffix_verified::smoke::bounded_u32_add(self.start_ms, last) }"
       ]
+    },
+    "core/src/spray.rs": {
+      "kernel_module": "spray_physics",
+      "required_entries": [
+        [
+          "spray_distance_gain",
+          "distance_gain"
+        ],
+        [
+          "spray_agitation",
+          "agitation"
+        ],
+        [
+          "spray_deposition",
+          "deposition"
+        ],
+        [
+          "spray_flare_cone",
+          "flare_cone"
+        ],
+        [
+          "spray_drip_step",
+          "drip_step"
+        ],
+        [
+          "spray_wetness",
+          "wetness"
+        ],
+        [
+          "spray_sensory",
+          "sensory"
+        ]
+      ],
+      "forbidden_patterns": [
+        "spray-distance-gain-forward",
+        "spray-agitation-forward",
+        "spray-deposition-forward",
+        "spray-flare-cone-forward",
+        "spray-drip-step-forward",
+        "spray-wetness-forward",
+        "spray-sensory-forward",
+        "spray-physics-copies"
+      ],
+      "allowed_snippets": [
+        "fn spray_distance_gain() { spray_physics::distance_gain(distance_mm) }",
+        "fn spray_agitation() { spray_physics::agitation(previous, impulse, dt_ms) }",
+        "fn spray_deposition() { spray_physics::deposition(distance_mm, speed_mm_s, pressure, shake, cap, assisted) }",
+        "fn spray_flare_cone() { spray_physics::flare_cone(distance_mm, tilt_mdeg, cap) }",
+        "fn spray_drip_step() { spray_physics::drip_step(previous, flow, distance_mm, dt_ms) }",
+        "fn spray_wetness() { spray_physics::wetness(initial, painted_ms, canvas_ms) }",
+        "fn spray_sensory() { spray_physics::sensory(flow, gain, impulse, cap, assisted, previous_hiss, dt_ms) }"
+      ]
+    },
+    "core/src/serialize.rs": {
+      "kernel_module": "gfxc_codec",
+      "required_entries": [
+        [
+          "take_end",
+          "take"
+        ],
+        [
+          "checked_block_len",
+          "block_len"
+        ]
+      ],
+      "forbidden_patterns": [
+        "take-end-forward",
+        "checked-block-len-forward",
+        "gfxc-codec-copies"
+      ],
+      "allowed_snippets": [
+        "fn take_end() { gfxc_codec::take(cursor, len, limit) }",
+        "fn checked_block_len() { gfxc_codec::block_len(count, stride, limit) }"
+      ]
+    },
+    "core/src/scene.rs": {
+      "kernel_module": "lighting_visibility",
+      "required_entries": [
+        [
+          "lighting_for_scene",
+          "compute_lighting_state"
+        ],
+        [
+          "freshness_for_wall",
+          "compute_wall_freshness"
+        ]
+      ],
+      "forbidden_patterns": [
+        "lighting-for-scene-forward",
+        "freshness-for-wall-forward",
+        "lighting-visibility-copies"
+      ],
+      "allowed_snippets": [
+        "fn lighting_for_scene() { lighting_visibility::compute_lighting_state(ambient_lux, sun_elevation_mdeg) }",
+        "fn freshness_for_wall() { lighting_visibility::compute_wall_freshness(created_at_ms, heart_count, fire_count, pinned_drop, now_ms) }"
+      ]
+    },
+    "core/src/drop_collection.rs": {
+      "kernel_module": "drop_collection",
+      "required_entries": [
+        [
+          "claim_decision",
+          "can_claim_drop"
+        ],
+        [
+          "apply_unlock",
+          "unlock_reward"
+        ],
+        [
+          "is_entitled",
+          "has_entitlement"
+        ]
+      ],
+      "forbidden_patterns": [
+        "claim-decision-forward",
+        "apply-unlock-forward",
+        "is-entitled-forward",
+        "drop-collection-copies"
+      ],
+      "allowed_snippets": [
+        "fn claim_decision() { drop_collection::can_claim_drop(drop_start_ms, drop_end_ms, now_ms, distance_m, radius_m, already_claimed) }",
+        "fn apply_unlock() { drop_collection::unlock_reward(owned, reward_id) }",
+        "fn is_entitled() { drop_collection::has_entitlement(owned, kind as u8, slot.0) }"
+      ]
+    },
+    "core/src/geo.rs": {
+      "kernel_module": "geo_links",
+      "required_entries": [
+        [
+          "work_cell_key",
+          "cell_key"
+        ],
+        [
+          "normalized_heading",
+          "normalize_heading"
+        ],
+        [
+          "signed_heading_delta",
+          "heading_delta"
+        ],
+        [
+          "in_map_radius",
+          "within_radius_approx"
+        ],
+        [
+          "validate_external_key",
+          "is_valid_key"
+        ]
+      ],
+      "forbidden_patterns": [
+        "work-cell-key-forward",
+        "normalized-heading-forward",
+        "signed-heading-delta-forward",
+        "in-map-radius-forward",
+        "validate-external-key-forward",
+        "geo-links-copies"
+      ],
+      "allowed_snippets": [
+        "fn work_cell_key() { geo_links::cell_key(lat_e7, lon_e7) }",
+        "fn normalized_heading() { geo_links::normalize_heading(input_cdeg) }",
+        "fn signed_heading_delta() { geo_links::heading_delta(current_cdeg, target_cdeg) }",
+        "fn in_map_radius() { geo_links::within_radius_approx(distance_m, radius_m) }",
+        "fn validate_external_key() { geo_links::is_valid_key(kind, key) }"
+      ]
     }
   },
   "_project": {
-    "pending_s2c_wiring": [
-      "spray_physics::distance_gain",
-      "spray_physics::agitation",
-      "spray_physics::deposition",
-      "spray_physics::flare_cone",
-      "spray_physics::drip_step",
-      "spray_physics::wetness",
-      "spray_physics::sensory",
-      "gfxc_codec::take",
-      "gfxc_codec::block_len",
-      "lighting_visibility::compute_lighting_state",
-      "lighting_visibility::compute_wall_freshness",
-      "drop_collection::can_claim_drop",
-      "drop_collection::unlock_reward",
-      "drop_collection::has_entitlement",
-      "geo_links::cell_key",
-      "geo_links::normalize_heading",
-      "geo_links::heading_delta",
-      "geo_links::within_radius_approx",
-      "geo_links::is_valid_key"
-    ]
+    "pending_s2c_wiring": []
   }
 }
