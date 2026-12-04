@@ -23,6 +23,8 @@ struct StreetPiece: Sendable {
     let spot: SpotF?
     let freshness: WallFreshnessF
     let dropStatus: ClaimDecisionF?
+    let windowStatus: ClaimDecisionF?
+    let observedAtMs: UInt64
 }
 
 struct StreetSpotDetail {
@@ -52,7 +54,7 @@ private actor StreetCatalog {
         let expires: ContinuousClock.Instant
     }
     private var freshness: [WorkId: Cached<WallFreshnessF>] = [:]
-    private var decisions: [DropId: Cached<ClaimDecisionF>] = [:]
+    private var decisions: [DropId: Cached<(personal: ClaimDecisionF, window: ClaimDecisionF)>] = [:]
     private var hadLocation = false
     private var feed = StreetFeed()
 
@@ -73,13 +75,14 @@ private actor StreetCatalog {
         try piece(ref, fix: fix, now: nowMs(), instant: .now)
     }
 
-    func visiblePieces(_ refs: [PieceReference], limit: Int, fix: LocationFixF?) throws -> [StreetPiece] {
+    func pieces(_ refs: [PieceReference], limit: Int, includingFaded: Bool = false, fix: LocationFixF?) throws -> [StreetPiece] {
         let now = nowMs(), instant = ContinuousClock.now
         var result: [StreetPiece] = []
         for ref in refs {
+            try Task.checkCancellation()
             guard result.count < limit else { break }
             let wall = try piece(ref, fix: fix, now: now, instant: instant)
-            if wall.freshness.opacityBps > 0 { result.append(wall) }
+            if includingFaded || wall.freshness.opacityBps > 0 { result.append(wall) }
         }
         return result
     }
@@ -101,10 +104,16 @@ private actor StreetCatalog {
         let decision = try ref.dropId.map { drop in
             if let hit = decisions[drop], instant < hit.expires { return hit.value }
             let value = try repository.dropStatus(dropId: drop, collectorId: collector, nowMs: now, fix: fix)
-            decisions[drop] = Cached(value: value, expires: instant + .seconds(2))
-            return value
+            // 所持済み判定は会期より優先される。公開ビーコンは収集しない閲覧者で同じ時刻を照会する。
+            let window = value == .alreadyClaimed
+                ? try repository.dropStatus(dropId: drop, collectorId: "catalog-viewer", nowMs: now, fix: nil)
+                : value
+            let result = (personal: value, window: window)
+            decisions[drop] = Cached(value: result, expires: instant + .seconds(2))
+            return result
         }
-        return StreetPiece(workId: id, spot: ref.spot, freshness: state, dropStatus: decision)
+        return StreetPiece(workId: id, spot: ref.spot, freshness: state,
+                           dropStatus: decision?.personal, windowStatus: decision?.window, observedAtMs: now)
     }
 
     func claim(_ id: DropId, fix: LocationFixF?) throws -> ClaimReceiptF {
@@ -154,7 +163,8 @@ private actor StreetCatalog {
 /// Street、Spray、Map、Feed & Profile が共有する端末内の窓口。画面への反映だけを MainActor で行う。
 @MainActor
 @Observable
-final class StreetAppStore {
+public final class StreetAppStore {
+    static let localCreatorID: CreatorId = "local"
     let works: LocalWorkStore
     let location: LocationDropAdapter
     let nowMs: @Sendable () -> UInt64
@@ -201,6 +211,8 @@ final class StreetAppStore {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private(set) var isSimulation = false
+
     /// 位置・時計を注入する場合は、作品、収集記録、フォロー、購読設定も専用領域に分ける。
     static func openSimulation(name: UUID, nowMs: (@Sendable () -> UInt64)? = nil,
                                links: [CatalogLinkF] = [], works: LocalWorkStore? = nil) async throws -> StreetAppStore {
@@ -219,6 +231,7 @@ final class StreetAppStore {
         let drafts = if let works { works } else { await LocalWorkStore.open(directory: directory.appending(path: "works")) }
         let store = StreetAppStore(repository: repo, works: drafts,
                                    location: .simulation(), preferences: defaults, nowMs: clock)
+        store.isSimulation = true
         try await store.load()
         return store
     }
@@ -306,6 +319,24 @@ final class StreetAppStore {
         try await catalog.read { try $0.dropDetails(id: id) }
     }
 
+    /// 作者のギャラリーや DROP は、画面で読み込んだ Feed のページに限らず参照できる。
+    func publishedItems(ids: Set<WorkId>) async throws -> [FeedItemF] {
+        let loaded = globalFeed.filter { ids.contains($0.workId) }
+        guard loaded.count < ids.count, nextPage != nil else { return loaded }
+        let collector = catalog.collector
+        return try await catalog.read { repository in
+            var items: [FeedItemF] = []
+            var cursor: WorkId?
+            repeat {
+                try Task.checkCancellation()
+                let page = try repository.feedForCollector(after: cursor, limit: 100, collectorId: collector)
+                items += page.items.filter { ids.contains($0.workId) }
+                cursor = page.next
+            } while cursor != nil && items.count < ids.count
+            return items
+        }
+    }
+
     func mapSpots(_ filter: StreetMapFilter) -> [SpotF] {
         spots.filter { filter.kinds.contains($0.kind) }
     }
@@ -346,8 +377,8 @@ final class StreetAppStore {
         return item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeWalking])
     }
 
-    private func reference(_ workId: WorkId) -> PieceReference {
-        let spot = spots.first { $0.workId == workId }
+    private func reference(_ workId: WorkId, at knownSpot: SpotF? = nil) -> PieceReference {
+        let spot = knownSpot ?? spots.first { $0.workId == workId }
         let drop = spot?.dropId ?? globalFeed.first { $0.workId == workId }?.dropId
         return PieceReference(id: workId, spot: spot, dropId: drop)
     }
@@ -356,12 +387,15 @@ final class StreetAppStore {
         try await catalog.piece(reference(workId), fix: location.fix)
     }
 
-    func nearbyPieces(limit: Int = 20) async throws -> [StreetPiece] {
-        try await catalog.visiblePieces(spots.compactMap(\.workId).map(reference), limit: limit, fix: location.fix)
+    func nearbyPieces(limit: Int = 20, includingFaded: Bool = false) async throws -> [StreetPiece] {
+        let refs = spots.compactMap { spot in
+            spot.workId.map { reference($0, at: spot) }
+        }
+        return try await catalog.pieces(refs, limit: limit, includingFaded: includingFaded, fix: location.fix)
     }
 
     func featuredPieces(limit: Int = 20) async throws -> [StreetPiece] {
-        try await catalog.visiblePieces(globalFeed.map { reference($0.workId) }, limit: limit, fix: location.fix)
+        try await catalog.pieces(globalFeed.map { reference($0.workId) }, limit: limit, fix: location.fix)
     }
 
     func claimDrop(dropId: DropId) async throws -> ClaimReceiptF {
@@ -425,19 +459,23 @@ final class StreetAppStore {
         timelapse.start(work.timelapseExport(request: defaultTimelapseExportRequest(speed: speed), scene: scene))
     }
 
-    func openMusicLink(dropId: DropId) async throws -> Bool {
-        let link = try await catalog.read { try $0.dropDetails(id: dropId).musicLink }
-        return await open(link)
+    func openMusicLink(dropId: DropId,
+                       using openURL: (URL) async -> Bool = { await UIApplication.shared.open($0) }) async throws -> Bool {
+        let link = try await drop(id: dropId).musicLink
+        try Task.checkCancellation()
+        return await open(link, using: openURL)
     }
 
-    func openProfileLink(creatorId: CreatorId, kind: UInt8) async throws -> Bool {
+    func openProfileLink(creatorId: CreatorId, kind: UInt8,
+                         using openURL: (URL) async -> Bool = { await UIApplication.shared.open($0) }) async throws -> Bool {
         let creator = try await profile(id: creatorId)
-        return await open(creator.verifiedLinks.first { $0.kind == kind })
+        try Task.checkCancellation()
+        return await open(creator.verifiedLinks.first { $0.kind == kind }, using: openURL)
     }
 
-    private func open(_ link: VerifiedLinkF?) async -> Bool {
+    private func open(_ link: VerifiedLinkF?, using openURL: (URL) async -> Bool) async -> Bool {
         guard let link, let url = URL(string: link.url) else { return false }
-        return await UIApplication.shared.open(url)
+        return await openURL(url)
     }
 
     func setProximityAlerts(_ enabled: Bool) async throws {
