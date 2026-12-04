@@ -133,6 +133,13 @@ pub struct FrameInputF {
     pub sun_elevation_mdeg: Option<i32>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct FlareConeF {
+    pub side_mm: u16,
+    pub up_mm: u16,
+    pub down_mm: u16,
+}
+
 /// What the engine decided during one tick.
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct FrameOutputF {
@@ -158,6 +165,11 @@ pub struct FrameOutputF {
     pub spray: SprayStateF,
     pub frame_id: u64,
     pub canvas_ms: u32,
+    pub base_revision: u64,
+    pub reset_surface: bool,
+    pub selected_layer_id: Option<LayerId>,
+    pub flare_cone: Option<FlareConeF>,
+    pub material: WallMaterialF,
     pub revision: u64,
     pub view: Option<WallViewF>,
     pub layers: Vec<LayerF>,
@@ -364,6 +376,7 @@ pub struct WallReplayFrameF {
     pub view: Option<WallViewF>,
     pub layers: Vec<LayerF>,
     pub patches: Vec<DirtyPatchF>,
+    pub reset_surface: bool,
     pub complete: bool,
 }
 

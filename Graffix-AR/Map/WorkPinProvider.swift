@@ -9,10 +9,12 @@ protocol WorkPinProvider: Sendable {
 }
 
 /// Street と同じローカルカタログを既存の地図へ渡す。
-struct CatalogWorkPinProvider: WorkPinProvider {
-    private let repository = StreetRepository(store: LocalStreetStore())
+actor CatalogWorkPinProvider: WorkPinProvider {
+    private var cachedRepository: StreetRepository?
 
     func workPins(near center: GeoPointF?) async -> [MapSpotF] {
+        guard let repository = cachedRepository ?? (try? StreetRepository(store: LocalStreetStore())) else { return [] }
+        cachedRepository = repository
         let spots = (try? repository.spots(filter: [.liveDrop, .nightNeon], center: center)) ?? []
         return spots.map { spot in
             let profile = try? repository.profile(id: spot.creatorId)

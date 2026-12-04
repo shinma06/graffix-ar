@@ -33,6 +33,13 @@ pub struct ReactionF {
     pub fires: u32,
     pub already_set: bool,
 }
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, uniffi::Record)]
+pub struct ReactionSummaryF {
+    pub heart_count: u32,
+    pub fire_count: u32,
+    pub reacted_heart: bool,
+    pub reacted_fire: bool,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, uniffi::Enum)]
 pub enum ClaimDecisionF {
     InvalidDrop,
@@ -95,6 +102,10 @@ pub struct FeedItemF {
     pub replay_id: WorkId,
     pub drop_id: Option<DropId>,
     pub updated_at_ms: u64,
+    pub heart_count: u32,
+    pub fire_count: u32,
+    pub reacted_heart: bool,
+    pub reacted_fire: bool,
 }
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct FeedPageF {
@@ -185,6 +196,8 @@ struct Draft {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
+    #[serde(default)]
+    first_run_ms: Option<u64>,
     last_observed_ms: u64,
     collections: BTreeMap<CollectorId, Collection>,
     reactions: BTreeMap<WorkId, BTreeSet<(CollectorId, ReactionKind)>>,
@@ -194,6 +207,22 @@ impl Store {
     fn observe(&mut self, now: u64) -> u64 {
         self.last_observed_ms = self.last_observed_ms.max(now);
         self.last_observed_ms
+    }
+    fn summary(&self, id: &WorkId, collector: Option<&CollectorId>) -> ReactionSummaryF {
+        let (heart_count, fire_count) = self.counts(id);
+        let reacted = |kind| {
+            collector.is_some_and(|c| {
+                self.reactions
+                    .get(id)
+                    .is_some_and(|set| set.contains(&(c.clone(), kind)))
+            })
+        };
+        ReactionSummaryF {
+            heart_count,
+            fire_count,
+            reacted_heart: reacted(ReactionKind::Heart),
+            reacted_fire: reacted(ReactionKind::Fire),
+        }
     }
     fn counts(&self, id: &WorkId) -> (u32, u32) {
         let Some(set) = self.reactions.get(id) else {
@@ -214,7 +243,10 @@ pub struct StreetRepository {
 }
 impl StreetRepository {
     fn read(&self) -> Result<(u64, Store), CoreError> {
-        let s = self.store.read()?;
+        Self::read_store(self.store.as_ref())
+    }
+    fn read_store(store: &dyn StreetStore) -> Result<(u64, Store), CoreError> {
+        let s = store.read()?;
         let data = if s.data.is_empty() && s.revision == 0 {
             Store::default()
         } else {
@@ -223,15 +255,55 @@ impl StreetRepository {
         Ok((s.revision, data))
     }
     fn transact<T>(&self, f: impl Fn(&mut Store) -> Result<T, CoreError>) -> Result<T, CoreError> {
+        self.transact_if_changed(|s| f(s).map(|result| (result, true)))
+    }
+    fn observe<T>(
+        &self,
+        now: u64,
+        query: impl Fn(&Store, u64) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        self.transact_if_changed(|s| {
+            let changed = now > s.last_observed_ms;
+            let effective_now = s.observe(now);
+            Ok((query(s, effective_now)?, changed))
+        })
+    }
+    fn transact_if_changed<T>(
+        &self,
+        f: impl Fn(&mut Store) -> Result<(T, bool), CoreError>,
+    ) -> Result<T, CoreError> {
         for _ in 0..64 {
             let (rev, mut state) = self.read()?;
+            let (result, changed) = f(&mut state)?;
+            if !changed {
+                return Ok(result);
+            }
             rev.checked_add(1).ok_or(CoreError::Conflict)?;
-            let result = f(&mut state)?;
             let bytes =
                 serde_json::to_vec(&state).map_err(|e| CoreError::CorruptData(e.to_string()))?;
             if self.store.compare_exchange(rev, bytes)? {
                 return Ok(result);
             }
+        }
+        Err(CoreError::Conflict)
+    }
+    fn open_at(store: Box<dyn StreetStore>, now: u64) -> Result<Self, CoreError> {
+        for _ in 0..64 {
+            let (revision, mut data) = Self::read_store(store.as_ref())?;
+            if revision == 0 && data.first_run_ms.is_none() {
+                data.first_run_ms = Some(now);
+                data.observe(now);
+                let bytes =
+                    serde_json::to_vec(&data).map_err(|e| CoreError::CorruptData(e.to_string()))?;
+                if !store.compare_exchange(revision, bytes)? {
+                    continue;
+                }
+            }
+            return Ok(Self {
+                store,
+                catalog: showcase::catalog(data.first_run_ms),
+                profile_links: BTreeMap::new(),
+            });
         }
         Err(CoreError::Conflict)
     }
@@ -279,6 +351,10 @@ impl StreetRepository {
                     replay_id: id.clone(),
                     drop_id: None,
                     updated_at_ms: d.updated_at_ms,
+                    heart_count: 0,
+                    fire_count: 0,
+                    reacted_heart: false,
+                    reacted_fire: false,
                 }),
         );
         entries.sort_by(|a, b| {
@@ -307,12 +383,8 @@ fn decision(p: &Piece, now: u64, claimed: bool, fix: Option<LocationFixF>) -> Cl
 #[uniffi::export]
 impl StreetRepository {
     #[uniffi::constructor]
-    pub fn new(store: Box<dyn StreetStore>) -> Arc<Self> {
-        Arc::new(Self {
-            store,
-            catalog: showcase::catalog(),
-            profile_links: BTreeMap::new(),
-        })
+    pub fn new(store: Box<dyn StreetStore>) -> Result<Arc<Self>, CoreError> {
+        Self::with_catalog_links(store, vec![])
     }
     /// The trusted catalog loader supplies ownership records. Fictional profiles have no external account by default.
     #[uniffi::constructor]
@@ -320,11 +392,11 @@ impl StreetRepository {
         store: Box<dyn StreetStore>,
         links: Vec<CatalogLinkF>,
     ) -> Result<Arc<Self>, CoreError> {
-        let mut repo = Self {
-            store,
-            catalog: showcase::catalog(),
-            profile_links: BTreeMap::new(),
-        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| CoreError::InvalidInput)?
+            .as_millis() as u64;
+        let mut repo = Self::open_at(store, now)?;
         let mut seen = BTreeSet::new();
         for l in links {
             if !repo
@@ -365,6 +437,14 @@ impl StreetRepository {
         Ok(Arc::new(repo))
     }
     pub fn feed(&self, after: Option<WorkId>, limit: u16) -> Result<FeedPageF, CoreError> {
+        self.feed_for_collector(after, limit, None)
+    }
+    pub fn feed_for_collector(
+        &self,
+        after: Option<WorkId>,
+        limit: u16,
+        collector_id: Option<CollectorId>,
+    ) -> Result<FeedPageF, CoreError> {
         if !(1..=100).contains(&limit) {
             return Err(CoreError::InvalidInput);
         }
@@ -381,7 +461,14 @@ impl StreetRepository {
             }
         };
         let end = (start + usize::from(limit)).min(entries.len());
-        let items = entries[start..end].to_vec();
+        let mut items = entries[start..end].to_vec();
+        for item in &mut items {
+            let reaction = s.summary(&item.work_id, collector_id.as_ref());
+            item.heart_count = reaction.heart_count;
+            item.fire_count = reaction.fire_count;
+            item.reacted_heart = reaction.reacted_heart;
+            item.reacted_fire = reaction.reacted_fire;
+        }
         let next = if end < entries.len() {
             items.last().map(|e| e.work_id.clone())
         } else {
@@ -463,6 +550,17 @@ impl StreetRepository {
     pub fn showcase_canvas(&self, work_id: WorkId) -> Result<Vec<u8>, CoreError> {
         serialize::encode(&self.piece(&work_id).ok_or(CoreError::InvalidInput)?.drawing)
     }
+    pub fn reaction_summary(
+        &self,
+        work_id: WorkId,
+        collector_id: CollectorId,
+    ) -> Result<ReactionSummaryF, CoreError> {
+        let (_, s) = self.read()?;
+        if self.piece(&work_id).is_none() && !s.drafts.contains_key(&work_id) {
+            return Err(CoreError::InvalidInput);
+        }
+        Ok(s.summary(&work_id, Some(&collector_id)))
+    }
     pub fn react(
         &self,
         work_id: WorkId,
@@ -491,8 +589,7 @@ impl StreetRepository {
         work_id: WorkId,
         now_ms: u64,
     ) -> Result<WallFreshnessF, CoreError> {
-        self.transact(|s| {
-            let now = s.observe(now_ms);
+        self.observe(now_ms, |s, now| {
             let (created, pinned) = if let Some(p) = self.piece(&work_id) {
                 (
                     p.drawing.created_at_ms,
@@ -519,8 +616,7 @@ impl StreetRepository {
         fix: Option<LocationFixF>,
     ) -> Result<ClaimDecisionF, CoreError> {
         let p = self.drop_piece(&drop_id)?;
-        self.transact(|s| {
-            let now = s.observe(now_ms);
+        self.observe(now_ms, |s, now| {
             let claimed = s
                 .collections
                 .get(&collector_id)
@@ -717,7 +813,10 @@ mod tests {
         }
     }
     fn open(store: &Arc<Shared>) -> Arc<StreetRepository> {
-        StreetRepository::new(Box::new(StoreAdapter(Arc::clone(store))))
+        Arc::new(
+            StreetRepository::open_at(Box::new(StoreAdapter(Arc::clone(store))), 1_830_297_600_000)
+                .unwrap(),
+        )
     }
     fn user() -> CollectorId {
         CollectorId::try_from("local-collector".to_owned()).unwrap()
@@ -730,6 +829,118 @@ mod tests {
             horizontal_accuracy_m: 50.,
         })
     }
+    #[test]
+    fn fresh_2028_install_seeds_once_and_keeps_four_drops_bright_and_eligible() {
+        const JAN_1_2028: u64 = 1_830_297_600_000;
+        let disk = Arc::new(Shared::default());
+        let open_at = |now| {
+            StreetRepository::open_at(Box::new(StoreAdapter(Arc::clone(&disk))), now).unwrap()
+        };
+        let repo = open_at(JAN_1_2028);
+        let reopened = open_at(JAN_1_2028 + 40 * 86_400_000);
+        assert_eq!(repo.catalog.len(), 4);
+        for p in &reopened.catalog {
+            assert_eq!(p.drawing.created_at_ms, JAN_1_2028);
+            assert_eq!(
+                (p.drop.start_ms, p.drop.end_ms),
+                (JAN_1_2028, JAN_1_2028 + 28 * 86_400_000)
+            );
+            assert_eq!(
+                repo.drop_status(p.drop.id.clone(), user(), JAN_1_2028, fix(p))
+                    .unwrap(),
+                ClaimDecisionF::Eligible
+            );
+            assert_eq!(
+                repo.wall_freshness(p.entry.work_id.clone(), JAN_1_2028)
+                    .unwrap()
+                    .opacity_bps,
+                10000
+            );
+        }
+        assert_eq!(disk.value.lock().unwrap().0, 1);
+        let p = &repo.catalog[0];
+        repo.drop_status(p.drop.id.clone(), user(), p.drop.end_ms, None)
+            .unwrap();
+        disk.fail.store(true, Ordering::SeqCst);
+        assert_eq!(
+            repo.drop_status(p.drop.id.clone(), user(), JAN_1_2028, fix(p))
+                .unwrap(),
+            ClaimDecisionF::Ended
+        );
+        assert_eq!(
+            repo.wall_freshness(p.entry.work_id.clone(), p.drop.end_ms)
+                .unwrap()
+                .opacity_bps,
+            0
+        );
+        assert_eq!(
+            repo.wall_freshness(p.entry.work_id.clone(), p.drop.end_ms + 1),
+            Err(CoreError::Conflict)
+        );
+        assert_eq!(disk.value.lock().unwrap().0, 2);
+    }
+
+    #[test]
+    fn legacy_store_reopens_without_shifting_existing_windows() {
+        let disk = Arc::new(Shared::default());
+        *disk.value.lock().unwrap() = (
+            7,
+            br#"{"collections":{},"drafts":{},"reactions":{},"last_observed_ms":1830297600000}"#
+                .to_vec(),
+        );
+        let repo = open(&disk);
+        let p = &repo.catalog[3];
+        assert_eq!(p.drop.start_ms, 1_796_342_400_000);
+        assert_eq!(
+            repo.drop_status(p.drop.id.clone(), user(), p.drop.start_ms, fix(p))
+                .unwrap(),
+            ClaimDecisionF::Ended
+        );
+        assert_eq!(disk.value.lock().unwrap().0, 7);
+    }
+
+    #[test]
+    fn feed_and_summary_show_each_collectors_reactions_without_writing() {
+        let disk = Arc::new(Shared::default());
+        let repo = open(&disk);
+        let id = repo.catalog[0].entry.work_id.clone();
+        let other = CollectorId::try_from("other".to_owned()).unwrap();
+        repo.react(id.clone(), user(), ReactionKind::Heart).unwrap();
+        repo.react(id.clone(), other.clone(), ReactionKind::Fire)
+            .unwrap();
+        let revision = disk.value.lock().unwrap().0;
+        for (who, heart, fire) in [
+            (Some(user()), true, false),
+            (Some(other), false, true),
+            (None, false, false),
+        ] {
+            let page = repo.feed_for_collector(None, 10, who.clone()).unwrap();
+            let row = page.items.iter().find(|e| e.work_id == id).unwrap();
+            assert_eq!(
+                (
+                    row.heart_count,
+                    row.fire_count,
+                    row.reacted_heart,
+                    row.reacted_fire
+                ),
+                (1, 1, heart, fire)
+            );
+            if let Some(c) = who {
+                let summary = repo.reaction_summary(id.clone(), c).unwrap();
+                assert_eq!(
+                    (
+                        summary.heart_count,
+                        summary.fire_count,
+                        summary.reacted_heart,
+                        summary.reacted_fire
+                    ),
+                    (1, 1, heart, fire)
+                );
+            }
+        }
+        assert_eq!(disk.value.lock().unwrap().0, revision);
+    }
+
     #[test]
     fn unusable_fixes_cannot_grant_rewards_even_when_the_catalog_wall_is_at_the_fix() {
         let disk = Arc::new(Shared::default());
@@ -799,7 +1010,7 @@ mod tests {
             first.claim_drop(args.0.clone(), user(), args.1, args.2),
             Err(CoreError::Conflict)
         );
-        assert_eq!(shared.value.lock().unwrap().0, 0);
+        assert_eq!(shared.value.lock().unwrap().0, 1);
         shared.fail.store(false, Ordering::SeqCst);
         let call = |repo: &StreetRepository| {
             repo.claim_drop(args.0.clone(), user(), args.1, args.2)

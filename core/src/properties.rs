@@ -91,6 +91,57 @@ fn replay_pixels(doc: &Drawing) -> Pixels {
     snapshot_pixels(&replay)
 }
 
+#[test]
+fn forward_wall_replay_and_backward_seeks_match_the_stateless_two_planes() {
+    let work = crate::work::tests::work();
+    let id = WorkId::try_from("replay".to_owned()).unwrap();
+    let player = work.clone().wall_replay_player(id.clone());
+    let mut pixels = Pixels::new();
+    let mut last = None;
+    for t in [
+        0,
+        1,
+        17,
+        42,
+        100,
+        105,
+        221,
+        400,
+        1000,
+        2080,
+        2080,
+        2078,
+        8,
+        6,
+        0,
+        u32::MAX,
+    ] {
+        let f = player.advance_to(t).unwrap();
+        let reference = work.wall_replay_frame(id.clone(), t).unwrap();
+        assert_eq!(
+            (f.view, &f.layers, f.complete, f.canvas_ms),
+            (
+                reference.view,
+                &reference.layers,
+                reference.complete,
+                reference.canvas_ms
+            )
+        );
+        assert_eq!(f.reset_surface, last.is_none_or(|ms| f.t_ms < ms));
+        if last == Some(f.t_ms) {
+            assert!(f.patches.is_empty());
+        }
+        if f.reset_surface {
+            pixels.clear();
+        }
+        apply(&mut pixels, &f.patches);
+        let mut full = Pixels::new();
+        apply(&mut full, &reference.patches);
+        assert!(pixels == full, "wall replay at {t}");
+        last = Some(f.t_ms);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
