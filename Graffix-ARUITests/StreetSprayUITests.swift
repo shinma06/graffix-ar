@@ -125,17 +125,16 @@ final class StreetSprayUITests: XCTestCase {
         XCTAssertEqual(artist.value as? String, "1")
         XCTAssertEqual(app.switches["capture.creditTrack"].value as? String, "1")
         artist.tap()
+        XCTAssertEqual(artist.value as? String, "0")
         XCTAssertTrue(button("capture.share").wait(for: \.isEnabled, toEqual: true, timeout: 15))
         tap("capture.cancel")
+        XCTAssertTrue(button("capture.start").waitForExistence(timeout: 10))
         tap("capture.reel")
         tap("capture.start")
         tap("capture.stop")
         XCTAssertTrue(button("capture.share").wait(for: \.isEnabled, toEqual: true, timeout: 30))
         tap("capture.share")
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 10))
-        tap("header.closeButton")
-        tap("capture.cancel")
-        XCTAssertTrue(button("capture.start").exists)
     }
 
     private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
