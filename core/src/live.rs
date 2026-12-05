@@ -1,282 +1,180 @@
-//! Live AR wall texture: the paint image the shell lays on the locked wall.
-//!
-//! Uses the same `raster` stamping as saved-work preview, timelapse and video
-//! export, in the same per-stroke paint order as `Timeline` (dabs and drips
-//! merged by recorded time, dabs first on ties), so the live wall and saved
-//! works render identically. Rendering is incremental: each `update` stamps
-//! only the marks added since the previous call and re-encodes only the
-//! pixels they touch. Everything else — undo/redo/clear/load, paint growing
-//! past the image extent, a new mark that would not land at the end of the
-//! paint order — falls back to a full re-render.
-//!
-//! The image extent is the paint's bounds plus `PAD_M`, snapped outward to an
-//! `EXTENT_STEP_M` wall grid, so it is a pure function of the paint and only
-//! changes (forcing a full re-render) when paint crosses a grid line.
-
-use crate::canvas::{Dab, Drip, Stroke, StrokeTiming};
-use crate::math::Vec2;
-use crate::palette;
-use crate::raster::{linear_to_srgb, Paint, PaintLayer, View};
+//! Transactional sparse RGBA8 tile pairs and their last published wetness.
+use crate::canvas::Drawing;
+use crate::ffi::*;
+use crate::raster::{self, Paint, View};
 use crate::scene::Bounds;
-use crate::timelapse::MarkKind;
+use crate::spray::spray_wetness;
+use crate::timelapse::{ordered, Event};
+use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Unbounded};
 
-/// Image density, pixels per wall meter, unless `MAX_SIDE` lowers it.
-pub const PIXELS_PER_METER: f32 = 256.0;
-/// Least transparent margin around the paint, meters.
-pub const PAD_M: f32 = 0.10;
-/// Wall grid the image extent snaps outward to, meters.
-pub const EXTENT_STEP_M: f32 = 0.25;
-/// Longest image side, pixels. Larger extents lower the density instead.
-pub const MAX_SIDE: u32 = 2048;
+const SIDE: u32 = 64;
+const PIXELS: usize = 64 * 64;
+const PIXELS_PER_METER: f32 = 256.;
+const MAX_SIDE: u32 = 2048;
+const PAD_M: f32 = 0.10;
+const EXTENT_STEP_M: f32 = 0.25;
+pub const CPU_LIMIT: usize = 128 << 20;
+const MAX_TILES: usize = 1024;
+const DRY_TILES: usize = 128;
+// Four pixel arrays plus tile indices, allocator headers and dirty rectangles.
+const TILE_STORAGE: usize = PIXELS * (8 + 4 + 1 + 4) + 512;
+const PATCH_STORAGE: usize = PIXELS * 8 + 128;
+pub(crate) type Key = (LayerId, u32, u32);
+pub(crate) type Regions = BTreeMap<Key, DirtyRect>;
+// Conservative per-entry allowance including B-tree nodes.
+pub(crate) const REGION_STORAGE: usize = 96;
+type Tiles = BTreeMap<Key, Tile>;
 
-/// Pixel rectangle x0..x1, y0..y1 (exclusive ends).
-type PixelBox = (u32, u32, u32, u32);
-
-/// How far the image reflects the strokes: strokes before `stroke` fully,
-/// stroke `stroke` up to `dabs` dabs and `drips` drips.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Cursor {
-    stroke: usize,
-    dabs: usize,
-    drips: usize,
+#[derive(Clone)]
+struct Tile {
+    color: Box<[[u16; 4]]>,
+    surface: Box<[[u8; 4]]>,
+    initial: Box<[u8]>,
+    painted: Box<[u32]>,
+    wet: bool,
 }
-
-#[derive(Default)]
-pub struct LiveRaster {
-    layer: Option<PaintLayer>,
-    /// Premultiplied sRGB RGBA8 encoding of `layer`.
-    rgba: Vec<u8>,
-    /// `Canvas::rewrites` the image reflects; `None` before the first render.
-    rewrites: Option<u64>,
-    cursor: Cursor,
-    /// Bounds of every stamped mark.
-    bounds: Option<Bounds>,
-    /// Scratch: (stroke index, mark) in paint order.
-    pending: Vec<(usize, MarkKind)>,
-    full_renders: u64,
+impl Default for Tile {
+    fn default() -> Self {
+        Self {
+            color: vec![[0; 4]; PIXELS].into_boxed_slice(),
+            surface: vec![[0; 4]; PIXELS].into_boxed_slice(),
+            initial: vec![0; PIXELS].into_boxed_slice(),
+            painted: vec![0; PIXELS].into_boxed_slice(),
+            wet: false,
+        }
+    }
 }
-
-impl LiveRaster {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Bring the image up to date with `strokes` (committed strokes, then the
-    /// in-flight one). `rewrites` is the canvas's `Canvas::rewrites`.
-    pub fn update(&mut self, strokes: &[&Stroke], rewrites: u64) {
-        if self.rewrites != Some(rewrites) || !self.update_incremental(strokes) {
-            self.render_full(strokes);
-            self.rewrites = Some(rewrites);
-        }
-    }
-
-    /// The current image: its view (wall rectangle and density) and
-    /// premultiplied sRGB RGBA8 pixels, row-major from the top-left (+v up).
-    /// `None` when there is no paint.
-    pub fn image(&self) -> Option<(View, &[u8])> {
-        self.layer.as_ref().map(|l| (l.view, self.rgba.as_slice()))
-    }
-
-    /// Number of full re-renders so far.
-    #[allow(dead_code)] // tests and the timing probe
-    pub fn full_renders(&self) -> u64 {
-        self.full_renders
-    }
-
-    /// Stamp only the marks added since the last update. `false` when that
-    /// cannot reproduce a full render (the caller then re-renders).
-    fn update_incremental(&mut self, strokes: &[&Stroke]) -> bool {
-        let c = self.cursor;
-        match strokes.get(c.stroke) {
-            Some(s) => {
-                if s.dabs.len() < c.dabs
-                    || s.drips.len() < c.drips
-                    || !is_order_prefix(s, c.dabs, c.drips)
-                {
-                    return false;
-                }
-            }
-            None if strokes.len() == c.stroke && c.dabs == 0 && c.drips == 0 => {}
-            None => return false,
-        }
-
-        let mut pending = std::mem::take(&mut self.pending);
-        pending.clear();
-        let mut bounds = self.bounds;
-        for (i, s) in strokes.iter().enumerate().skip(c.stroke) {
-            let from = if i == c.stroke {
-                (c.dabs, c.drips)
-            } else {
-                (0, 0)
-            };
-            push_marks(i, s, from, &mut pending, &mut bounds);
-        }
-        let ok = self.stamp_pending(strokes, &pending, bounds);
-        self.pending = pending;
-        ok
-    }
-
-    fn stamp_pending(
+impl Tile {
+    fn stamp(
         &mut self,
-        strokes: &[&Stroke],
-        pending: &[(usize, MarkKind)],
-        bounds: Option<Bounds>,
-    ) -> bool {
-        if pending.is_empty() {
-            return true;
+        i: usize,
+        paint: Paint,
+        material: [u8; 3],
+        alpha: f32,
+        at: u32,
+        publish_ms: u32,
+    ) {
+        let next = raster::over(self.color[i], paint, alpha);
+        self.color[i] = next;
+        if raster::rgba8(next)[3] == 0 {
+            return;
         }
-        let Some(layer) = self.layer.as_mut() else {
-            return false;
-        };
-        if bounds.and_then(view_for) != Some(layer.view) {
-            return false;
-        }
-        let mut dirty: Option<PixelBox> = None;
-        stamp(layer, strokes, pending, Some(&mut dirty));
-        if let Some(rect) = dirty {
-            encode(layer, &mut self.rgba, rect);
-        }
-        self.bounds = bounds;
-        self.cursor = end_cursor(strokes);
-        true
+        let wet = spray_wetness(self.initial[i], self.painted[i], at).max((255. * alpha) as u8);
+        self.initial[i] = wet;
+        self.painted[i] = at;
+        let shown = spray_wetness(wet, at, publish_ms);
+        self.surface[i] = [shown, material[0], material[1], material[2]];
+        self.wet |= shown != 0;
     }
-
-    fn render_full(&mut self, strokes: &[&Stroke]) {
-        self.full_renders += 1;
-        let mut pending = std::mem::take(&mut self.pending);
-        pending.clear();
-        let mut bounds = None;
-        for (i, s) in strokes.iter().enumerate() {
-            push_marks(i, s, (0, 0), &mut pending, &mut bounds);
+    fn dry(&mut self, now: u32) {
+        if !self.wet {
+            return;
         }
-        self.cursor = end_cursor(strokes);
-        self.bounds = bounds;
-        match bounds.and_then(view_for) {
-            None => {
-                self.layer = None;
-                self.rgba.clear();
+        self.wet = false;
+        for (i, p) in self.surface.iter_mut().enumerate() {
+            p[0] = spray_wetness(self.initial[i], self.painted[i], now);
+            self.wet |= p[0] != 0;
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+impl DirtyRect {
+    pub fn clip(self, w: u32, h: u32) -> Option<Self> {
+        let width = self.width.min(w.saturating_sub(self.x));
+        let height = self.height.min(h.saturating_sub(self.y));
+        (width > 0 && height > 0).then_some(Self {
+            width,
+            height,
+            ..self
+        })
+    }
+    fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).max(other.x + other.width) - x,
+            height: (self.y + self.height).max(other.y + other.height) - y,
+        }
+    }
+    fn whole(key: Key, view: View) -> Self {
+        Self {
+            x: key.2 * SIDE,
+            y: key.1 * SIDE,
+            width: SIDE,
+            height: SIDE,
+        }
+        .clip(view.width, view.height)
+        .expect("resident tile intersects view")
+    }
+}
+fn difference(key: Key, view: View, a: Option<&Tile>, b: Option<&Tile>) -> Option<DirtyRect> {
+    let full = DirtyRect::whole(key, view);
+    let (mut left, mut top, mut right, mut bottom) = (full.width, full.height, 0, 0);
+    for y in 0..full.height {
+        for x in 0..full.width {
+            let i = (y * SIDE + x) as usize;
+            let pixel = |t: Option<&Tile>| {
+                t.map_or(([0; 4], [0; 4]), |t| {
+                    (raster::rgba8(t.color[i]), t.surface[i])
+                })
+            };
+            if pixel(a) != pixel(b) {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
             }
-            Some(view) => {
-                // Reuse the previous allocations.
-                let mut layer = self.layer.take().unwrap_or_else(|| PaintLayer {
-                    view,
-                    px: Vec::new(),
-                });
-                layer.view = view;
-                let n = view.width as usize * view.height as usize;
-                layer.px.clear();
-                layer.px.resize(n, [0.0; 4]);
-                stamp(&mut layer, strokes, &pending, None);
-                self.rgba.resize(n * 4, 0);
-                encode(&layer, &mut self.rgba, (0, view.width, 0, view.height));
-                self.layer = Some(layer);
-            }
         }
-        self.pending = pending;
     }
-}
-
-fn end_cursor(strokes: &[&Stroke]) -> Cursor {
-    match strokes.last() {
-        Some(s) => Cursor {
-            stroke: strokes.len() - 1,
-            dabs: s.dabs.len(),
-            drips: s.drips.len(),
-        },
-        None => Cursor::default(),
-    }
-}
-
-/// Recorded timing, when it covers every mark (as `Timeline` requires).
-fn timing(s: &Stroke) -> Option<&StrokeTiming> {
-    s.timing
-        .as_ref()
-        .filter(|t| t.dab_ms.len() == s.dabs.len() && t.drip_ms.len() == s.drips.len())
-}
-
-/// Whether the next mark in paint order after `d` dabs and `r` drips is a
-/// dab; `None` when the stroke is exhausted. Same merge as `Timeline::build`.
-fn next_is_dab(s: &Stroke, t: Option<&StrokeTiming>, d: usize, r: usize) -> Option<bool> {
-    let (nd, nr) = (s.dabs.len(), s.drips.len());
-    if d >= nd && r >= nr {
+    if right == 0 {
         return None;
     }
-    Some(match t {
-        Some(t) => r >= nr || (d < nd && t.dab_ms[d] <= t.drip_ms[r]),
-        None => d < nd,
+    Some(DirtyRect {
+        x: full.x + left,
+        y: full.y + top,
+        width: right - left,
+        height: bottom - top,
     })
 }
-
-/// Whether the first `d` dabs and `r` drips form a prefix of the stroke's
-/// paint order, i.e. stamping the rest after them matches a full render.
-fn is_order_prefix(s: &Stroke, d: usize, r: usize) -> bool {
-    let t = timing(s);
-    let (mut i, mut j) = (0, 0);
-    while i < d || j < r {
-        match next_is_dab(s, t, i, j) {
-            Some(true) => i += 1,
-            Some(false) => j += 1,
-            None => return false,
+fn patch(key: Key, tile: Option<&Tile>, rect: DirtyRect, revision: u64) -> DirtyPatchF {
+    let bytes = rect.width as usize * rect.height as usize * 4;
+    let (mut color_rgba, mut surface_rgba) = (Vec::with_capacity(bytes), Vec::with_capacity(bytes));
+    if let Some(tile) = tile {
+        for y in rect.y..rect.y + rect.height {
+            let start = ((y % SIDE) * SIDE + rect.x % SIDE) as usize;
+            let range = start..start + rect.width as usize;
+            color_rgba.extend(
+                tile.color[range.clone()]
+                    .iter()
+                    .flat_map(|&p| raster::rgba8(p)),
+            );
+            surface_rgba.extend_from_slice(tile.surface[range].as_flattened());
         }
-        if i > d || j > r {
-            return false;
-        }
+    } else {
+        color_rgba.resize(bytes, 0);
+        surface_rgba.resize(bytes, 0);
     }
-    true
-}
-
-/// Append stroke `i`'s marks after `from` (dabs, drips) in paint order.
-fn push_marks(
-    i: usize,
-    s: &Stroke,
-    from: (usize, usize),
-    out: &mut Vec<(usize, MarkKind)>,
-    bounds: &mut Option<Bounds>,
-) {
-    let t = timing(s);
-    let (mut d, mut r) = from;
-    while let Some(is_dab) = next_is_dab(s, t, d, r) {
-        if is_dab {
-            add_bounds(bounds, dab_bounds(&s.dabs[d]));
-            out.push((i, MarkKind::Dab(d as u32)));
-            d += 1;
-        } else {
-            add_bounds(bounds, drip_bounds(&s.drips[r]));
-            out.push((i, MarkKind::Drip(r as u32)));
-            r += 1;
-        }
+    DirtyPatchF {
+        layer_id: key.0,
+        revision,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        color_rgba,
+        surface_rgba,
     }
 }
 
-/// Same extents as `Bounds::of`.
-fn dab_bounds(d: &Dab) -> Bounds {
-    let r = d.radius_major.max(d.radius_minor);
-    Bounds {
-        min: Vec2::new(d.uv.x - r, d.uv.y - r),
-        max: Vec2::new(d.uv.x + r, d.uv.y + r),
-    }
-}
-
-fn drip_bounds(d: &Drip) -> Bounds {
-    let w = d.width * 0.5;
-    Bounds {
-        min: Vec2::new(d.uv.x - w, d.uv.y - d.len),
-        max: Vec2::new(d.uv.x + w, d.uv.y + w),
-    }
-}
-
-fn add_bounds(acc: &mut Option<Bounds>, b: Bounds) {
-    *acc = Some(match *acc {
-        None => b,
-        Some(o) => Bounds {
-            min: Vec2::new(o.min.x.min(b.min.x), o.min.y.min(b.min.y)),
-            max: Vec2::new(o.max.x.max(b.max.x), o.max.y.max(b.max.y)),
-        },
-    });
-}
-
-/// The image view for paint `bounds`: padded, grid-snapped, square pixels at
-/// `PIXELS_PER_METER` unless that would exceed `MAX_SIDE`.
 fn view_for(b: Bounds) -> Option<View> {
     let snap_down = |x: f32| (x / EXTENT_STEP_M).floor() * EXTENT_STEP_M;
     let snap_up = |x: f32| (x / EXTENT_STEP_M).ceil() * EXTENT_STEP_M;
@@ -297,413 +195,577 @@ fn view_for(b: Bounds) -> Option<View> {
     })
 }
 
-/// Stamp `marks` into `layer`, growing `dirty` by the pixels touched.
-fn stamp(
-    layer: &mut PaintLayer,
-    strokes: &[&Stroke],
-    marks: &[(usize, MarkKind)],
-    mut dirty: Option<&mut Option<PixelBox>>,
-) {
-    let mut current: Option<(usize, Paint)> = None;
-    for &(i, kind) in marks {
-        let s = strokes[i];
-        let paint = match current {
-            Some((ci, p)) if ci == i => p,
-            _ => {
-                let p = Paint::from(palette::color(s.palette_index));
-                current = Some((i, p));
-                p
-            }
-        };
-        let touched = match kind {
-            MarkKind::Dab(d) => {
-                let dab = &s.dabs[d as usize];
-                layer.stamp_dab(dab, paint);
-                layer.view.dab_box(dab)
-            }
-            MarkKind::Drip(r) => {
-                let drip = &s.drips[r as usize];
-                layer.stamp_drip(drip, paint);
-                layer.view.drip_box(drip)
-            }
-        };
-        if let (Some(acc), Some(b)) = (dirty.as_deref_mut(), touched) {
-            *acc = Some(match *acc {
-                None => b,
-                Some(a) => (a.0.min(b.0), a.1.max(b.1), a.2.min(b.2), a.3.max(b.3)),
-            });
+#[derive(Clone, Copy)]
+pub enum Update {
+    Append { stroke: usize, from: usize },
+    Rebuild,
+    Layout,
+    Idle,
+}
+#[derive(Default)]
+pub struct LiveRaster {
+    tiles: Tiles,
+    pub view: Option<View>,
+    bounds: Option<Bounds>,
+    pub revision: u64,
+    pub layers: Vec<LayerF>,
+    last_dry: u32,
+    cursor: Option<Key>,
+}
+/// The candidate owns only touched tiles until all capacity checks pass.
+struct Staging<'a> {
+    old: &'a Tiles,
+    changed: Tiles,
+    rebuild: bool,
+    count: usize,
+    external: usize,
+    now: u32,
+}
+impl<'a> Staging<'a> {
+    fn new(old: &'a Tiles, rebuild: bool, external: usize, now: u32) -> Self {
+        Self {
+            old,
+            changed: Tiles::new(),
+            rebuild,
+            count: if rebuild { 0 } else { old.len() },
+            external,
+            now,
         }
     }
+    fn tile(&mut self, k: Key) -> Result<&mut Tile, CoreError> {
+        let n = self.changed.len();
+        if let std::collections::btree_map::Entry::Vacant(e) = self.changed.entry(k) {
+            let original = if self.rebuild { None } else { self.old.get(&k) };
+            self.count += usize::from(original.is_none());
+            if self.count > MAX_TILES
+                || (self.old.len() + n + 1) * TILE_STORAGE + self.external > CPU_LIMIT
+                || self.count * (TILE_STORAGE + PATCH_STORAGE) + self.external > CPU_LIMIT
+            {
+                return Err(CoreError::CapacityReached);
+            }
+            e.insert(original.cloned().unwrap_or_default());
+        }
+        Ok(self.changed.get_mut(&k).unwrap())
+    }
+    fn stamp(
+        &mut self,
+        view: View,
+        layer: LayerF,
+        stroke: &StrokeF,
+        m: &MarkF,
+    ) -> Result<(), CoreError> {
+        let now = self.now;
+        let at = stroke.at(m.offset_ms);
+        let paint = Paint::from(stroke.color);
+        raster::visit_mark(view, m, |x, y, alpha| {
+            let k = (layer.id, y / SIDE, x / SIDE);
+            if (alpha * 65535.).round() == 0.
+                && !self.changed.contains_key(&k)
+                && (self.rebuild || !self.old.contains_key(&k))
+            {
+                return Ok(());
+            }
+            self.tile(k)?.stamp(
+                ((y % SIDE) * SIDE + x % SIDE) as usize,
+                paint,
+                layer.finish.material(),
+                alpha,
+                at,
+                now,
+            );
+            Ok(())
+        })
+    }
 }
-
-/// Re-encode `rect` of `layer` into `rgba` (premultiplied sRGB RGBA8).
-fn encode(layer: &PaintLayer, rgba: &mut [u8], (x0, x1, y0, y1): PixelBox) {
-    let w = layer.view.width as usize;
-    for y in y0 as usize..y1 as usize {
-        let row = y * w;
-        for x in x0 as usize..x1 as usize {
-            let i = row + x;
-            rgba[i * 4..i * 4 + 4].copy_from_slice(&encode_px(layer.px[i]));
+impl LiveRaster {
+    pub fn with_layers(layers: Vec<LayerF>) -> Self {
+        Self {
+            layers,
+            ..Self::default()
         }
     }
-}
-
-/// Premultiplied linear RGBA -> premultiplied sRGB RGBA8.
-fn encode_px(p: [f32; 4]) -> [u8; 4] {
-    let a = p[3].clamp(0.0, 1.0);
-    if a <= 0.0 {
-        return [0; 4];
+    pub fn storage(&self) -> usize {
+        self.tiles.len() * TILE_STORAGE
     }
-    let ch = |c: f32| (linear_to_srgb(c / a) * a * 255.0 + 0.5) as u8;
-    [ch(p[0]), ch(p[1]), ch(p[2]), (a * 255.0 + 0.5) as u8]
+    pub fn snapshot_storage(&self) -> usize {
+        self.tiles.len() * (TILE_STORAGE + PATCH_STORAGE)
+    }
+    #[cfg(test)]
+    pub fn update(
+        &mut self,
+        doc: &Drawing,
+        action: Update,
+        external: usize,
+    ) -> Result<Vec<DirtyPatchF>, CoreError> {
+        let dirty = self.update_regions(doc, action, external, &Regions::new())?;
+        Ok(self.patches(&dirty))
+    }
+    pub fn patches(&self, dirty: &Regions) -> Vec<DirtyPatchF> {
+        dirty
+            .iter()
+            .filter(|(k, _)| self.layers.iter().any(|l| l.id == k.0))
+            .map(|(&k, &r)| patch(k, self.tiles.get(&k), r, self.revision))
+            .collect()
+    }
+    pub fn update_regions(
+        &mut self,
+        doc: &Drawing,
+        action: Update,
+        external: usize,
+        pending: &Regions,
+    ) -> Result<Regions, CoreError> {
+        let bounds = match action {
+            Update::Rebuild => doc.bounds(),
+            Update::Append { stroke, from } => doc.strokes[stroke].marks[from..]
+                .iter()
+                .map(MarkF::bounds)
+                .fold(self.bounds, |b, m| Some(b.map_or(m, |v| v.union(m)))),
+            _ => self.bounds,
+        };
+        let view = bounds.and_then(view_for);
+        let rebuild = matches!(action, Update::Rebuild) || view != self.view;
+        let scratch = if rebuild {
+            doc.strokes.len() * size_of::<Event>()
+        } else {
+            0
+        };
+        if external + scratch + self.tiles.len() * TILE_STORAGE > CPU_LIMIT {
+            return Err(CoreError::CapacityReached);
+        }
+        let mut stage = Staging::new(&self.tiles, rebuild, external + scratch, doc.canvas_ms);
+        if let Some(v) = view {
+            if rebuild {
+                for e in ordered(doc) {
+                    let s = &doc.strokes[e.stroke];
+                    stage.stamp(v, *doc.layer(s.layer_id)?, s, &s.marks[e.mark])?;
+                }
+            } else if let Update::Append { stroke, from } = action {
+                let s = &doc.strokes[stroke];
+                let layer = *doc.layer(s.layer_id)?;
+                for m in &s.marks[from..] {
+                    stage.stamp(v, layer, s, m)?
+                }
+            }
+        }
+        let due = doc.canvas_ms.saturating_sub(self.last_dry) >= 100;
+        let mut cursor = self.cursor;
+        if rebuild {
+            for tile in stage.changed.values_mut() {
+                tile.dry(doc.canvas_ms);
+            }
+            cursor = None;
+        } else if due {
+            let start = self.cursor.map_or(Unbounded, Excluded);
+            let keys: Vec<_> = self
+                .tiles
+                .range((start, Unbounded))
+                .chain(
+                    self.tiles
+                        .iter()
+                        .take_while(|(k, _)| self.cursor.is_some_and(|c| **k <= c)),
+                )
+                .filter(|(_, t)| t.wet)
+                .take(DRY_TILES)
+                .map(|(&k, _)| k)
+                .collect();
+            for k in keys {
+                stage.tile(k)?.dry(doc.canvas_ms);
+                cursor = Some(k)
+            }
+        }
+        let mut dirty = Regions::new();
+        if let Some(v) = view {
+            let resized = self.view != view;
+            for (&k, t) in &stage.changed {
+                let r = if resized {
+                    difference(k, v, None, Some(t))
+                } else {
+                    difference(k, v, self.tiles.get(&k), Some(t))
+                };
+                if let Some(r) = r {
+                    dirty.insert(k, r);
+                }
+            }
+            if rebuild && !resized {
+                for (&k, t) in &self.tiles {
+                    if !stage.changed.contains_key(&k) {
+                        if let Some(r) = difference(k, v, Some(t), None) {
+                            dirty.insert(k, r);
+                        }
+                    }
+                }
+            }
+        }
+        let revision = if !dirty.is_empty() || view != self.view || self.layers != doc.layers {
+            self.revision.checked_add(1).ok_or(CoreError::Conflict)?
+        } else {
+            self.revision
+        };
+        if view == self.view {
+            for (&key, &rect) in pending {
+                dirty
+                    .entry(key)
+                    .and_modify(|r| *r = r.union(rect))
+                    .or_insert(rect);
+            }
+        }
+        let patch_bytes: usize = dirty
+            .values()
+            .map(|r| r.width as usize * r.height as usize * 8 + 128)
+            .sum();
+        let output_bytes = patch_bytes.max(stage.count * PATCH_STORAGE);
+        if external + stage.count * TILE_STORAGE + output_bytes + dirty.len() * REGION_STORAGE
+            > CPU_LIMIT
+        {
+            return Err(CoreError::CapacityReached);
+        }
+        let mut changed = stage.changed;
+        if rebuild {
+            self.tiles = changed
+        } else {
+            self.tiles.append(&mut changed)
+        }
+        self.layers.clone_from(&doc.layers);
+        self.view = view;
+        self.bounds = bounds;
+        self.revision = revision;
+        self.cursor = cursor;
+        if due || rebuild {
+            self.last_dry = doc.canvas_ms
+        }
+        Ok(dirty)
+    }
+    /// Replay uses the completed work's view so seeking never moves the artwork.
+    #[cfg(test)]
+    pub fn replay(doc: &Drawing, order: &[Event], now: u32) -> Result<Self, CoreError> {
+        let mut raster = Self::replay_view(doc);
+        let external =
+            doc.mark_count() * (size_of::<MarkF>() + size_of::<Event>()) + doc.strokes.len() * 128;
+        raster.replay_marks(doc, order, now, external)?;
+        Ok(raster)
+    }
+    pub fn replay_view(doc: &Drawing) -> Self {
+        let bounds = doc.bounds();
+        Self {
+            view: bounds.and_then(view_for),
+            bounds,
+            layers: doc.layers.clone(),
+            revision: 1,
+            ..Self::default()
+        }
+    }
+    fn stage_replay(
+        &self,
+        doc: &Drawing,
+        order: &[Event],
+        now: u32,
+        external: usize,
+    ) -> Result<Staging<'_>, CoreError> {
+        if external + self.storage() > CPU_LIMIT {
+            return Err(CoreError::CapacityReached);
+        }
+        let mut stage = Staging::new(&self.tiles, false, external, now);
+        if let Some(view) = self.view {
+            for e in order {
+                let s = &doc.strokes[e.stroke];
+                stage.stamp(view, *doc.layer(s.layer_id)?, s, &s.marks[e.mark])?;
+            }
+        }
+        Ok(stage)
+    }
+    pub fn replay_marks(
+        &mut self,
+        doc: &Drawing,
+        order: &[Event],
+        now: u32,
+        external: usize,
+    ) -> Result<(), CoreError> {
+        let changed = self.stage_replay(doc, order, now, external)?.changed;
+        self.tiles.extend(changed);
+        Ok(())
+    }
+    pub fn rewind_replay(&mut self) {
+        self.tiles.clear();
+    }
+    /// Forward wall replay updates both planes at the requested canvas time.
+    /// Only touched tiles and previously wet tiles can differ from the last frame.
+    pub fn replay_step(
+        &mut self,
+        doc: &Drawing,
+        events: &[Event],
+        now: u32,
+        external: usize,
+    ) -> Result<Vec<DirtyPatchF>, CoreError> {
+        let Some(view) = self.view else {
+            return Ok(vec![]);
+        };
+        let mut stage = self.stage_replay(doc, events, now, external)?;
+        for (&key, tile) in &self.tiles {
+            if tile.wet {
+                stage.tile(key)?.dry(now);
+            }
+        }
+        let mut dirty = Regions::new();
+        for (&key, tile) in &stage.changed {
+            if let Some(r) = difference(key, view, self.tiles.get(&key), Some(tile)) {
+                dirty.insert(key, r);
+            }
+        }
+        let changed = stage.changed;
+        self.tiles.extend(changed);
+        Ok(self.patches(&dirty))
+    }
+    pub fn sample(
+        &self,
+        layer: LayerId,
+        p: crate::math::Vec2,
+        now: u32,
+    ) -> Option<([u8; 4], [u8; 4])> {
+        let v = self.view?;
+        let x = ((p.x - v.left_u) / v.m_per_px).floor() as i32;
+        let y = ((v.top_v - p.y) / v.m_per_px).floor() as i32;
+        if x < 0 || y < 0 || x >= v.width as i32 || y >= v.height as i32 {
+            return None;
+        }
+        let (x, y) = (x as u32, y as u32);
+        let t = self.tiles.get(&(layer, y / SIDE, x / SIDE))?;
+        let i = ((y % SIDE) * SIDE + x % SIDE) as usize;
+        let color = raster::rgba8(t.color[i]);
+        if color[3] == 0 {
+            return None;
+        }
+        let mut surface = t.surface[i];
+        surface[0] = spray_wetness(t.initial[i], t.painted[i], now);
+        Some((color, surface))
+    }
+    pub fn wall_view(&self, frame: CanvasFrameF) -> Option<WallViewF> {
+        self.view.map(|v| WallViewF {
+            frame,
+            min_u_m: v.left_u,
+            min_v_m: v.top_v - v.height_m(),
+            width_m: v.width_m(),
+            height_m: v.height_m(),
+            width_px: v.width,
+            height_px: v.height,
+        })
+    }
+    pub fn snapshot(
+        &self,
+        frame: CanvasFrameF,
+        external: usize,
+    ) -> Result<CanvasSurfaceF, CoreError> {
+        if self.snapshot_storage() + external > CPU_LIMIT {
+            return Err(CoreError::CapacityReached);
+        }
+        let patches = self.view.map_or_else(Vec::new, |v| {
+            self.tiles
+                .iter()
+                .map(|(&k, t)| patch(k, Some(t), DirtyRect::whole(k, v), self.revision))
+                .collect()
+        });
+        Ok(CanvasSurfaceF {
+            revision: self.revision,
+            view: self.wall_view(frame),
+            layers: self.layers.clone(),
+            patches,
+        })
+    }
+    pub fn image(
+        &self,
+        frame: CanvasFrameF,
+        external: usize,
+    ) -> Result<Option<LiveCanvasImageF>, CoreError> {
+        let Some(v) = self.view else { return Ok(None) };
+        let size = v.width as usize * v.height as usize * 4;
+        if external + self.tiles.len() * TILE_STORAGE + size > CPU_LIMIT {
+            return Err(CoreError::CapacityReached);
+        }
+        let mut rgba = vec![0u8; size];
+        for l in self.layers.iter().filter(|l| l.visible) {
+            for (&k, t) in self.tiles.range((l.id, 0, 0)..=(l.id, u32::MAX, u32::MAX)) {
+                let rect = DirtyRect::whole(k, v);
+                for y in 0..rect.height {
+                    for x in 0..rect.width {
+                        let p = raster::rgba8(t.color[(y * SIDE + x) as usize]);
+                        let a = u16::from(p[3]);
+                        let i = (((rect.y + y) * v.width + rect.x + x) * 4) as usize;
+                        for c in 0..4 {
+                            rgba[i + c] = (u16::from(p[c])
+                                + (u16::from(rgba[i + c]) * (255 - a) + 127) / 255)
+                                as u8;
+                        }
+                    }
+                }
+            }
+        }
+        for p in rgba.as_chunks_mut::<4>().0 {
+            let a = f32::from(p[3]);
+            if a > 0. {
+                for c in &mut p[..3] {
+                    *c = (raster::linear_to_srgb(f32::from(*c) / a) * a).round() as u8
+                }
+            }
+        }
+        Ok(Some(LiveCanvasImageF {
+            frame,
+            width: v.width,
+            height: v.height,
+            rgba,
+            min_u: v.left_u,
+            min_v: v.top_v - v.height_m(),
+            width_m: v.width_m(),
+            height_m: v.height_m(),
+            pixels_per_meter: 1. / v.m_per_px,
+        }))
+    }
+}
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    #[kani::proof]
+    fn clipped_rect_stays_in_bounds() {
+        let r = DirtyRect {
+            x: kani::any(),
+            y: kani::any(),
+            width: kani::any(),
+            height: kani::any(),
+        };
+        let (w, h) = (kani::any(), kani::any());
+        if let Some(c) = r.clip(w, h) {
+            assert!(c.width > 0 && c.height > 0 && c.x + c.width <= w && c.y + c.height <= h);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timelapse::Timeline;
-
-    /// A recorded stroke laid out like the engine's: dabs along +u at 16 ms,
-    /// a drip after every `drip_every`-th dab at that dab's time.
-    fn stroke(palette_index: u8, origin: Vec2, n: usize, drip_every: usize) -> Stroke {
-        let mut s = Stroke {
-            palette_index,
-            dabs: Vec::new(),
-            drips: Vec::new(),
-            timing: Some(StrokeTiming::default()),
+    use crate::math::Vec2;
+    #[test]
+    fn two_wet_tiles_publish_final_zero_and_quiesce() {
+        let layer = Drawing::base_layer();
+        let mut doc = Drawing {
+            layers: vec![layer],
+            ..Drawing::default()
         };
-        for k in 0..n {
-            grow(&mut s, origin, k, drip_every);
-        }
-        s
-    }
-
-    /// Append dab `k` (and its drip) to `s`.
-    fn grow(s: &mut Stroke, origin: Vec2, k: usize, drip_every: usize) {
-        let t = s.timing.as_mut().unwrap();
-        let ms = k as u32 * 16;
-        s.dabs.push(Dab {
-            uv: Vec2::new(
-                origin.x + k as f32 * 0.012,
-                origin.y + (k as f32 * 0.7).sin() * 0.05,
-            ),
-            radius_major: 0.03 + 0.01 * (k % 3) as f32,
-            radius_minor: 0.025,
-            rotation: k as f32 * 0.3,
-            gradient: Vec2::new(0.6, 0.8),
-            opacity: 0.7,
-            softness: 0.4,
-        });
-        t.dab_ms.push(ms);
-        if drip_every > 0 && k % drip_every == drip_every - 1 {
-            s.drips.push(Drip {
-                uv: s.dabs[k].uv,
-                len: 0.08 + 0.01 * (k % 5) as f32,
-                width: 0.006,
-                opacity: 0.8,
-            });
-            t.drip_ms.push(ms);
-        }
-    }
-
-    fn render(strokes: &[Stroke], rewrites: u64) -> LiveRaster {
-        let mut r = LiveRaster::new();
-        r.update(&strokes.iter().collect::<Vec<_>>(), rewrites);
-        r
-    }
-
-    fn assert_same(a: &LiveRaster, b: &LiveRaster) {
-        let (va, pa) = a.image().expect("a has an image");
-        let (vb, pb) = b.image().expect("b has an image");
-        assert_eq!(va, vb);
-        assert_eq!(a.layer.as_ref().unwrap().px, b.layer.as_ref().unwrap().px);
-        assert!(pa == pb, "rgba differs");
-    }
-
-    fn sample() -> Vec<Stroke> {
-        vec![
-            stroke(3, Vec2::new(0.0, 0.0), 30, 7),
-            stroke(8, Vec2::new(0.05, 0.03), 25, 4),
-        ]
-    }
-
-    #[test]
-    fn empty_canvas_has_no_image() {
-        assert!(render(&[], 0).image().is_none());
-        let empty = Stroke {
-            palette_index: 0,
-            dabs: vec![],
-            drips: vec![],
-            timing: None,
+        let bounds = Bounds {
+            min: Vec2::new(-1., 0.),
+            max: Vec2::new(1., 0.),
         };
-        let mut r = render(std::slice::from_ref(&empty), 0);
-        assert!(r.image().is_none());
-        // Paint appearing later is picked up; disappearing clears the image.
-        let s = stroke(1, Vec2::new(0.0, 0.0), 3, 0);
-        r.update(&[&s], 0);
-        assert!(r.image().is_some());
-        r.update(&[], 1);
-        assert!(r.image().is_none());
-    }
-
-    #[test]
-    fn incremental_matches_full_render() {
-        let full = render(&sample(), 0);
-        // Grow the same strokes mark by mark, updating at varying cadences.
-        for cadence in [1, 2, 5, 13] {
-            let mut live = LiveRaster::new();
-            let mut strokes: Vec<Stroke> = Vec::new();
-            let plan = [
-                (3u8, Vec2::new(0.0, 0.0), 30usize, 7usize),
-                (8, Vec2::new(0.05, 0.03), 25, 4),
-            ];
-            let mut step = 0;
-            for &(color, origin, n, every) in &plan {
-                strokes.push(stroke(color, origin, 0, every));
-                for k in 0..n {
-                    grow(strokes.last_mut().unwrap(), origin, k, every);
-                    step += 1;
-                    if step % cadence == 0 {
-                        live.update(&strokes.iter().collect::<Vec<_>>(), 0);
-                    }
-                }
-            }
-            live.update(&strokes.iter().collect::<Vec<_>>(), 0);
-            assert_same(&live, &full);
-            // Growth within one grid cell is drawn incrementally.
-            assert!(
-                live.full_renders() < step as u64 / cadence as u64,
-                "cadence {cadence}: {} full renders",
-                live.full_renders()
-            );
+        let mut live = LiveRaster {
+            view: view_for(bounds),
+            bounds: Some(bounds),
+            layers: doc.layers.clone(),
+            ..LiveRaster::default()
+        };
+        for x in [0, 8] {
+            let mut t = Tile::default();
+            t.color[0] = [32, 16, 8, 32].map(|v| v * 257);
+            t.surface[0] = [5, 0, 0, 0];
+            t.initial[0] = 5;
+            t.wet = true;
+            live.tiles.insert((layer.id, 0, x), t);
         }
-    }
-
-    #[test]
-    fn unchanged_input_is_not_re_rendered() {
-        let strokes = sample();
-        let refs: Vec<&Stroke> = strokes.iter().collect();
-        let mut r = LiveRaster::new();
-        r.update(&refs, 0);
-        r.update(&refs, 0);
-        r.update(&refs, 0);
-        assert_eq!(r.full_renders(), 1);
-    }
-
-    #[test]
-    fn rewrites_force_a_full_render() {
-        let mut strokes = sample();
-        let mut live = render(&strokes, 0);
-        // Undo: the last stroke disappears.
-        let undone = strokes.pop().unwrap();
-        live.update(&strokes.iter().collect::<Vec<_>>(), 1);
-        assert_same(&live, &render(&strokes, 0));
-        // Redo: it comes back.
-        strokes.push(undone);
-        live.update(&strokes.iter().collect::<Vec<_>>(), 2);
-        assert_same(&live, &render(&strokes, 0));
-        // Load: same stroke count and sizes, different paint.
-        let loaded = vec![
-            stroke(5, Vec2::new(0.0, 0.0), 30, 7),
-            stroke(8, Vec2::new(0.05, 0.02), 25, 4),
-        ];
-        let before = live.full_renders();
-        live.update(&loaded.iter().collect::<Vec<_>>(), 3);
-        assert_eq!(live.full_renders(), before + 1);
-        assert_same(&live, &render(&loaded, 0));
-        // Clear.
-        live.update(&[], 4);
-        assert!(live.image().is_none());
-    }
-
-    #[test]
-    fn growing_past_the_extent_re_renders_with_a_larger_image() {
-        let mut s = stroke(2, Vec2::new(0.0, 0.0), 1, 0);
-        let mut live = render(std::slice::from_ref(&s), 0);
-        let (first, _) = live.image().unwrap();
-        for k in 1..120 {
-            grow(&mut s, Vec2::new(0.0, 0.0), k, 9);
-            live.update(&[&s], 0);
-        }
-        let (grown, _) = live.image().unwrap();
-        assert!(grown.width > first.width);
-        assert!(live.full_renders() > 1);
-        assert_same(&live, &render(std::slice::from_ref(&s), 0));
-        // The image covers the paint with at least the pad.
-        let b = live.bounds.unwrap();
-        assert!(grown.left_u <= b.min.x - PAD_M);
-        assert!(grown.left_u + grown.width_m() >= b.max.x + PAD_M - 1e-4);
-        assert!(grown.top_v >= b.max.y + PAD_M);
-        assert!(grown.top_v - grown.height_m() <= b.min.y - PAD_M + 1e-4);
-    }
-
-    #[test]
-    fn extent_is_snapped_and_dense_by_default() {
-        let s = stroke(2, Vec2::new(0.31, -0.2), 1, 0);
-        let (v, rgba) = render(std::slice::from_ref(&s), 0)
-            .image()
-            .map(|(v, p)| (v, p.to_vec()))
+        let before = live
+            .snapshot(crate::canvas::local_frame().into(), 0)
             .unwrap();
-        assert_eq!(v.m_per_px, 1.0 / PIXELS_PER_METER);
-        for x in [v.left_u, v.top_v, v.width_m(), v.height_m()] {
-            let cells = x / EXTENT_STEP_M;
-            assert!((cells - cells.round()).abs() < 1e-4, "{x} is off-grid");
-        }
-        assert_eq!(rgba.len(), (v.width * v.height * 4) as usize);
-        // Transparent margin, paint in the middle.
-        assert_eq!(&rgba[..4], &[0, 0, 0, 0]);
-        assert!(rgba.chunks(4).any(|p| p[3] > 0));
-    }
-
-    #[test]
-    fn huge_extent_caps_the_side_and_keeps_square_pixels() {
-        let mut s = stroke(2, Vec2::new(0.0, 0.0), 1, 0);
-        s.dabs
-            .push(Dab::circle(Vec2::new(30.0, 4.0), 0.05, 1.0, 0.5));
-        s.timing.as_mut().unwrap().dab_ms.push(16);
-        let live = render(std::slice::from_ref(&s), 0);
-        let (v, rgba) = live.image().unwrap();
-        assert_eq!(v.width, MAX_SIDE);
-        assert!(v.height < MAX_SIDE && v.height > 0);
-        assert!(v.m_per_px > 1.0 / PIXELS_PER_METER);
-        assert!(v.width_m() >= 30.0);
-        assert_eq!(rgba.len(), (v.width * v.height * 4) as usize);
-        // Both far-apart dabs are still visible.
-        let alpha = |u: f32, vv: f32| {
-            let x = ((u - v.left_u) / v.m_per_px) as u32;
-            let y = ((v.top_v - vv) / v.m_per_px) as u32;
-            rgba[((y * v.width + x) * 4 + 3) as usize]
-        };
-        assert!(alpha(0.0, 0.0) > 0 && alpha(30.0, 4.0) > 0);
-    }
-
-    #[test]
-    fn non_finite_paint_has_no_image() {
-        let s = Stroke {
-            palette_index: 0,
-            dabs: vec![Dab::circle(Vec2::new(f32::INFINITY, 0.0), 0.05, 1.0, 0.5)],
-            drips: vec![],
-            timing: None,
-        };
-        assert!(render(&[s], 0).image().is_none());
-    }
-
-    #[test]
-    fn rendering_is_deterministic() {
-        let a = render(&sample(), 0);
-        let b = render(&sample(), 7);
-        assert_same(&a, &b);
-    }
-
-    #[test]
-    fn out_of_order_new_mark_falls_back_to_a_full_render() {
-        // A drip was stamped at t = 32 ms; the next dab is recorded at the
-        // same time, which paint order puts before that drip.
-        let mut s = stroke(4, Vec2::new(0.0, 0.0), 3, 3);
-        assert_eq!(s.timing.as_ref().unwrap().drip_ms, vec![32]);
-        let mut live = render(std::slice::from_ref(&s), 0);
-        s.dabs
-            .push(Dab::circle(Vec2::new(0.02, 0.0), 0.04, 0.9, 0.3));
-        s.timing.as_mut().unwrap().dab_ms.push(32);
-        live.update(&[&s], 0);
-        assert_eq!(live.full_renders(), 2);
-        assert_same(&live, &render(std::slice::from_ref(&s), 0));
-    }
-
-    #[test]
-    fn untimed_strokes_render_dabs_then_drips() {
-        let mut s = stroke(6, Vec2::new(0.0, 0.0), 12, 4);
-        s.timing = None;
-        let mut live = render(std::slice::from_ref(&s), 0);
-        // A dab after the drips cannot be appended in order.
-        s.dabs
-            .push(Dab::circle(Vec2::new(0.03, 0.0), 0.04, 0.9, 0.3));
-        live.update(&[&s], 0);
-        assert_eq!(live.full_renders(), 2);
-        assert_same(&live, &render(std::slice::from_ref(&s), 0));
-    }
-
-    #[test]
-    fn matches_the_saved_work_rasterizer() {
-        let mut strokes = sample();
-        let mut untimed = stroke(10, Vec2::new(-0.1, 0.1), 9, 3);
-        untimed.timing = None;
-        strokes.push(untimed);
-        let live = render(&strokes, 0);
-        let (view, _) = live.image().unwrap();
-        // What `SavedWork` stamps for previews and timelapse frames.
-        let mut saved = PaintLayer::new(view);
-        for m in Timeline::build(&strokes).marks {
-            let s = &strokes[m.stroke as usize];
-            let paint = Paint::from(palette::color(s.palette_index));
-            match m.kind {
-                MarkKind::Dab(i) => saved.stamp_dab(&s.dabs[i as usize], paint),
-                MarkKind::Drip(i) => saved.stamp_drip(&s.drips[i as usize], paint),
-            }
-        }
-        assert_eq!(live.layer.as_ref().unwrap().px, saved.px);
-    }
-
-    #[test]
-    fn encoding_is_premultiplied_srgb() {
-        assert_eq!(encode_px([0.0; 4]), [0, 0, 0, 0]);
-        assert_eq!(encode_px([1.0, 0.0, 0.0, 1.0]), [255, 0, 0, 255]);
-        // Half-covered linear 0.214 (sRGB ~0.5): stored halved.
-        let p = encode_px([0.107, 0.107, 0.107, 0.5]);
-        assert_eq!(p[3], 128);
-        assert!((p[0] as i32 - 64).abs() <= 1, "{p:?}");
-        // Premultiplied: color never exceeds alpha.
-        for a in [0.01f32, 0.2, 0.7] {
-            let p = encode_px([a, a * 0.5, 0.0, a]);
-            assert!(p[0] <= p[3] && p[1] <= p[3]);
-        }
-    }
-
-    /// Per-frame cost probe:
-    /// `cargo test --release --lib live_timing -- --ignored --nocapture`.
-    /// Sprays a 1 m x 0.8 m zigzag at one dab per frame.
-    #[test]
-    #[ignore]
-    fn live_timing() {
-        use std::time::Instant;
-        let mut strokes = vec![stroke(1, Vec2::new(0.0, 0.0), 0, 6)];
-        let mut live = LiveRaster::new();
-        let frames = 2000;
-        let mut worst = std::time::Duration::ZERO;
-        let t0 = Instant::now();
-        for k in 0..frames {
-            let s = &mut strokes[0];
-            grow(s, Vec2::new(0.0, 0.0), k, 6);
-            let row = (k / 100) as f32;
-            let col = (k % 100) as f32;
-            let x = if (row as usize).is_multiple_of(2) {
-                col
-            } else {
-                99.0 - col
-            };
-            let uv = Vec2::new(x * 0.01, -row * 0.04);
-            s.dabs[k].uv = uv;
-            if s.drips.len() * 6 == k + 1 {
-                s.drips.last_mut().unwrap().uv = uv;
-            }
-            let t = Instant::now();
-            live.update(&strokes.iter().collect::<Vec<_>>(), 0);
-            worst = worst.max(t.elapsed());
-        }
-        let per_frame = t0.elapsed() / frames as u32;
-        let (v, _) = live.image().unwrap();
-        let t1 = Instant::now();
-        let full = render(&strokes, 0);
-        let full_time = t1.elapsed();
-        assert_same(&live, &full);
-        println!(
-            "{}x{} px, {} full renders: {:?}/frame mean, {:?} worst, {:?} full render",
-            v.width,
-            v.height,
-            live.full_renders(),
-            per_frame,
-            worst,
-            full_time
+        doc.canvas_ms = 99;
+        assert!(live.update(&doc, Update::Idle, 0).unwrap().is_empty());
+        assert_eq!(
+            before,
+            live.snapshot(crate::canvas::local_frame().into(), 0)
+                .unwrap()
         );
+        doc.canvas_ms = 100;
+        let dry = live.update(&doc, Update::Idle, 0).unwrap();
+        assert_eq!(dry.len(), 2);
+        for p in dry {
+            assert_eq!((p.width, p.height), (1, 1));
+            assert_eq!(p.color_rgba, [32, 16, 8, 32]);
+            assert_eq!(p.surface_rgba, [0; 4]);
+        }
+        doc.canvas_ms = 200;
+        assert!(live.update(&doc, Update::Idle, 0).unwrap().is_empty());
+    }
+    #[test]
+    fn full_wall_rotates_wet_tiles_within_capacity() {
+        let bounds = Bounds {
+            min: Vec2::new(-3.89, -3.89),
+            max: Vec2::new(3.89, 3.89),
+        };
+        let mut doc = Drawing {
+            layers: vec![Drawing::base_layer()],
+            ..Drawing::default()
+        };
+        let mut live = LiveRaster {
+            view: view_for(bounds),
+            bounds: Some(bounds),
+            layers: doc.layers.clone(),
+            ..LiveRaster::default()
+        };
+        assert_eq!(live.view.unwrap().width, 2048);
+        let mut wet = Tile::default();
+        wet.color.fill([8, 4, 2, 255].map(|v| v * 257));
+        wet.initial.fill(255);
+        wet.surface.fill([255, 0, 0, 0]);
+        wet.wet = true;
+        for y in 0..32 {
+            for x in 0..32 {
+                live.tiles.insert((LayerId::BASE, y, x), wet.clone());
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for i in 1..=8 {
+            doc.canvas_ms = i * 100;
+            let p = live.update(&doc, Update::Idle, 0).unwrap();
+            assert_eq!(p.len(), 128);
+            assert_eq!(
+                p.iter()
+                    .map(|p| p.color_rgba.len() + p.surface_rgba.len())
+                    .sum::<usize>(),
+                4 << 20
+            );
+            for tile in p {
+                assert!(seen.insert((tile.x, tile.y)))
+            }
+        }
+        assert_eq!(seen.len(), 1024);
+        assert!(live
+            .snapshot(crate::canvas::local_frame().into(), 0)
+            .is_ok());
+        assert_eq!(
+            live.snapshot(crate::canvas::local_frame().into(), CPU_LIMIT),
+            Err(CoreError::CapacityReached)
+        );
+        let revision = live.revision;
+        let other = LayerF {
+            id: LayerId::try_from(2).unwrap(),
+            ..Drawing::base_layer()
+        };
+        doc.layers.push(other);
+        doc.strokes.push(std::sync::Arc::new(StrokeF {
+            layer_id: other.id,
+            start_ms: 0,
+            color: crate::palette::color(0),
+            cap: SprayCapF::NYFat,
+            marks: vec![MarkF {
+                kind: MarkKindF::Dab,
+                u_m: 0.,
+                v_m: 0.,
+                side_mm: 20,
+                up_mm: 20,
+                down_mm: 20,
+                flow_bps: 10000,
+                softness_bps: 0,
+                offset_ms: 0,
+            }],
+        }));
+        assert_eq!(
+            live.update(&doc, Update::Append { stroke: 0, from: 0 }, 0),
+            Err(CoreError::CapacityReached)
+        );
+        assert_eq!(live.revision, revision);
+        assert_eq!(live.tiles.len(), 1024);
+        assert_eq!(live.layers.len(), 1);
     }
 }

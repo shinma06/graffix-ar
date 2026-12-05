@@ -1,16 +1,13 @@
-# プロジェクト情報
+# Graffix AR プロジェクト情報
 
-| 項目 | 現在の事実・正本 |
+| 項目 | 現在の事実と契約 |
 |---|---|
-| 目的 | 渋谷の壁に、スプレー缶のようにスマートフォンを動かしてデジタルグラフィティを描く。違法な落書きを合法なデジタル表現に移す |
-| Repository | `shinma06/graffix-ar` |
-| コンセプト | [`docs/concept/`](concept/)（SHIBUYA+FUN PROJECT 資料と `VISION.md`）。読み取り専用の正本 |
-| 実装 | Rust コア `core/`（crate `graffix-core`、UniFFI で公開）+ Swift シェル `Graffix-AR/`（SwiftUI + RealityKit `ARView`）。計算と状態はコア、表示文言・並び・操作はシェル（コアは安定 ID・値・範囲のみ返す）。塗りのラスタライズ（AR の壁テクスチャ、保存作品のプレビュー・タイムラプス・動画書き出し）はコアの `raster.rs` 1 実装で、シェルは返った画素を表示・転送するだけ。詳細は [README](../README.md) |
-| 対応 OS | iOS 27 のみ。AR は LiDAR 搭載の実機が必要（Simulator は ARKit 非対応） |
-| ビルド | `scripts/build-xcframework.sh`（XCFramework + UniFFI Swift バインディング）→ Xcode スキーム `Graffix-AR` |
-| テスト | `core/` の `cargo test`（単体・統合）と、作品詳細の UI テスト `Graffix-ARUITests`（XCUITest、iOS 27 Simulator でシードした保存作品を操作）。それ以外の Swift 側テストは無い |
-| 必須 checks | `.github/workflows/ci.yml` の `Rust core (Linux)` と `iOS app (Xcode)`（macOS・最新安定版 Xcode） |
-| 開発 | Devin の親セッションが子セッションへ 1 タスクずつ委任し、レビュー・統合する。セッションは Entire に記録する。進め方は [AGENTS.md](../AGENTS.md)、旧運用は [legacy-ops](legacy-ops/README.md) |
-| 統合先 | 子 PR は `main` へ。親セッションがレビューし、必須 checks 2 件が緑のものを `main` にマージする |
-| 自己マージ禁止 | 子セッションも親セッションが起動していないセッションも含め、すべての Devin セッションは、自分が作った PR を自分で `main` にマージしない（CI が緑でも同じ）。`main` へ入るのは、必須 checks 2 件が緑で、親セッションがレビューしてマージした PR だけ |
-| 受入 | CI はビルド・コアのテスト・Simulator での作品詳細 UI テストまで。実機での AR（面検出・LiDAR 深度・描画の向き）と触覚は人が確認する |
+| 目的 | 世界の壁に馴染む昼の顔料・夜の発光、実缶に通じる練習、アートと音楽の WALL DROP を iPhone に届ける。[プロダクト設計](product/PRODUCT_DESIGN.md) |
+| 実装契約 | [SPEC-01〜06](specs/README.md) は A 層のシグネチャ、GFXC、UniFFI、画面と受入を規定。[アーキテクチャ](architecture/ARCHITECTURE.md)と[ADR](architecture/ADR/)が担当と理由を記録する |
+| 現行アプリ | iOS 27・Swift 6・SwiftUI と RealityKit。Street・Spray・Map・Feed & Profile が作品、DROP、装備状態を共有する。Simulator の UI テストは作品スタジオ4件、Street・Spray 4件、タブ横断4件（公開作品の削除・最大文字サイズの操作を含む） |
+| 現行コア | `core/` の Rust workspace。Graffix Core は UniFFI 経由で機能を公開する。時刻加算と SPEC-01〜05 の19入口を `graffix-verified` の実行コードに接続し、呼出側の定理を検証 |
+| Wave 1 | Graffix Core の保存・描画・収集・地図から20入口を呼び出す。S2C の登録と境界差分試験が全入口を対象とする |
+| Wave 2 / 3 | Wall Renderer・AVAudioEngine・Core Haptics・Virtual Street Wall、続いて Street / Spray / Map / Feed & Profile とオリジナルの世界カタログ |
+| Wave 4 | 実機で缶・壁・人物遮蔽・音を校正し、配信元を接続する段階。権利・位置同意・既存作品の移行を確認 |
+| ビルドと合格条件 | [README](../README.md) のコマンドと[受入表](verification/ACCEPTANCE_MATRIX.md)。Proptest を Rust ゲート、Kani・Miri をローカルで実行する。iOS 単体テストと UI テストは CI で実行し、物理センサー・人物遮蔽・音と触覚は実機で観察する |
+| 統合と記録 | worker の feature → develop、独立 reviewer が同一 head の `Rust core (Linux)`・`iOS app (Xcode)`・`Verus PDD and architecture` を確認。develop → main は別 PR。Entire Trail に意図・証跡・所見を記録し、checkpoint は専用非公開 remote に保管 |

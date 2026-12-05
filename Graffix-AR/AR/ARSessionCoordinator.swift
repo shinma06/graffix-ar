@@ -32,12 +32,13 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
     private(set) var planesByID: [UInt64: PlaneRenderInfo] = [:]
 
     /// Plane deltas consumed by the next `tick`.
-    private var pendingUpserts: [PlaneObservationF] = []
-    private var pendingRemovals: [UInt64] = []
+    private var pendingUpserts: [UInt64: PlaneObservationF] = [:]
+    private var pendingRemovals = Set<UInt64>()
 
     /// Previous frame timestamp, for the per-tick dt the core needs
     /// (hand speed, dwell stamping, shake decay).
     private var lastFrameTimestamp: TimeInterval?
+    private var retry = ARFrameRetry()
 
     init(engine: Engine, sprayInput: SprayInput) {
         self.engine = engine
@@ -46,11 +47,13 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
     }
 
     @MainActor
-    func attach(arView: ARView, viewModel: GraffixViewModel) {
+    @discardableResult
+    func attach(arView: ARView, viewModel: GraffixViewModel) -> ARWorldTrackingConfiguration {
         self.viewModel = viewModel
         viewModel.attach(renderer: WallCanvasRenderer(arView: arView))
 
         arView.session.delegate = self
+        arView.session.delegateQueue = DispatchQueue(label: "GraffixAR.AR.frames", qos: .userInteractive)
         arView.automaticallyConfigureSession = false
 
         let config = ARWorldTrackingConfiguration()
@@ -61,27 +64,38 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
         } else if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             config.frameSemantics.insert(.sceneDepth)
         }
-        arView.session.run(config)
+        let occlusion = ARWallRealityBridge.configurePeopleOcclusion(config)
+        arView.renderOptions.remove(.disablePersonOcclusion)
+        arView.accessibilityValue = switch occlusion {
+        case .withDepth: "人物遮蔽・深度あり"
+        case .silhouette: "人物遮蔽・輪郭"
+        case .unavailable: "人物遮蔽非対応"
+        }
+        if ARWorldTrackingConfiguration.isSupported { arView.session.run(config) }
+        return config
     }
 
     // MARK: - ARSessionDelegate (session queue)
 
     func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
         for case let plane as ARPlaneAnchor in anchors where plane.alignment == .vertical {
-            pendingUpserts.append(observation(from: plane))
+            let update = observation(from: plane)
+            pendingUpserts[update.id] = update
         }
     }
 
     func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
         for case let plane as ARPlaneAnchor in anchors where plane.alignment == .vertical {
-            pendingUpserts.append(observation(from: plane))
+            let update = observation(from: plane)
+            pendingUpserts[update.id] = update
         }
     }
 
     func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
         for case let plane as ARPlaneAnchor in anchors {
             if let id = anchorIDs[plane.identifier] {
-                pendingRemovals.append(id)
+                pendingUpserts[id] = nil
+                pendingRemovals.insert(id)
                 planesByID[id] = nil
                 anchorIDs[plane.identifier] = nil
             }
@@ -89,6 +103,7 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        guard retry.allows(frame.timestamp) else { return }
         let camera = frame.camera.transform
         let camPos = SIMD3<Float>(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
         // ARKit camera looks down local -Z; forward = -(column 2).
@@ -103,25 +118,44 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
         let dt = lastFrameTimestamp.map { frame.timestamp - $0 } ?? (1.0 / 60.0)
         lastFrameTimestamp = frame.timestamp
 
+        let button = sprayInput.snapshot
+        let selected = engine.selectedLayer()
+        let layer = button.pressed ? selected.flatMap { id in engine.layers().first { $0.id == id } } : nil
         let input = FrameInputF(
             cameraPosition: vec3(camPos),
             rayOrigin: vec3(camPos),
             rayDir: vec3(forward),
-            planeUpserts: pendingUpserts,
-            planeRemovals: pendingRemovals,
+            planeUpserts: pendingUpserts.values.sorted { $0.id < $1.id },
+            planeRemovals: pendingRemovals.sorted(),
             lidarCenterDepthM: centerDepth(frame),
             tracking: tracking,
-            spraying: sprayInput.value,
-            dtSeconds: Float(dt)
+            spraying: button.pressed && layer != nil,
+            dtSeconds: Float(dt),
+            pressureBps: button.pressureBps,
+            tiltMdeg: Int32((asin(max(-1, min(1, forward.y))) * 180_000 / .pi).rounded()),
+            material: .concrete,
+            cap: engine.cap(),
+            finish: layer?.finish ?? .matte,
+            layerId: selected ?? 1, // 空の壁で追跡を続ける tick では未使用。
+            ambientLux: frame.lightEstimate.flatMap {
+                let value = $0.ambientIntensity
+                return value.isFinite && value >= 0 ? UInt32(clamping: Int64(min(value, CGFloat(UInt32.max)).rounded())) : nil
+            },
+            sunElevationMdeg: nil
         )
+        guard let output = try? engine.tick(input: input) else {
+            if retry.failed(at: frame.timestamp) { resetFeedback() }
+            return
+        }
+        retry = ARFrameRetry()
         pendingUpserts.removeAll(keepingCapacity: true)
         pendingRemovals.removeAll(keepingCapacity: true)
-
-        let output = engine.tick(input: input)
         let planesSnapshot = planesByID
         Task { @MainActor [weak self] in
-            guard let self, let viewModel = self.viewModel else { return }
-            viewModel.apply(frameOutput: output)
+            guard let self, let viewModel = self.viewModel,
+                  button.generation == self.sprayInput.snapshot.generation else { return }
+            viewModel.updatePose(tracking: tracking, tilt: input.tiltMdeg)
+            viewModel.apply(frameOutput: output, inputGeneration: button.generation)
             self.rendererUpdateHighlight(aimed: output.aimedWallId,
                                          locked: output.lockedWallId,
                                          planes: planesSnapshot)
@@ -129,7 +163,19 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
-        // Session interruption ends are handled by ARView; nothing to feed the core.
+        resetFeedback()
+        lastFrameTimestamp = nil
+    }
+
+    func sessionWasInterrupted(_ session: ARSession) {
+        resetFeedback()
+        lastFrameTimestamp = nil
+    }
+
+    private func resetFeedback() {
+        sprayInput.invalidate()
+        engine.stopSensory()
+        Task { @MainActor [weak self] in self?.viewModel?.resetARFeedback() }
     }
 
     // MARK: - Plane conversion (pure data shuffling, no spray math)
@@ -209,4 +255,19 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
 
 private func vec3(_ v: SIMD3<Float>) -> Vec3F {
     Vec3F(x: v.x, y: v.y, z: v.z)
+}
+
+/// ARKit のフレーム時計で再試行を制御する。初回の失敗時だけ出力を止める。
+struct ARFrameRetry {
+    private var after: TimeInterval = 0
+    private var delay: TimeInterval = 0.05
+
+    func allows(_ time: TimeInterval) -> Bool { time >= after }
+
+    mutating func failed(at time: TimeInterval) -> Bool {
+        let first = after == 0
+        after = time + delay
+        delay = min(1, delay * 2)
+        return first
+    }
 }

@@ -1,8 +1,9 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [develop, main]
   pull_request:
+    branches: [develop, main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,19 +33,22 @@ jobs:
           workspaces: core
       - run: rustc --version && cargo --version
       - name: cargo test
-        run: cargo test --locked
+        run: cargo test --locked --workspace
       - name: cargo clippy
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: cargo check (aarch64-apple-ios)
-        run: cargo check --locked --lib --target aarch64-apple-ios
+        run: cargo check --locked -p graffix-core --lib --target aarch64-apple-ios
       - name: cargo check (aarch64-apple-ios-sim)
-        run: cargo check --locked --lib --target aarch64-apple-ios-sim
+        run: cargo check --locked -p graffix-core --lib --target aarch64-apple-ios-sim
 
   ios:
     name: iOS app (Xcode)
     # Newest macOS image (macOS 27); it is the only one with the iOS 27 SDK.
     runs-on: xcode-27
-    timeout-minutes: 60
+    env:
+      IOS_SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-0
+    # Build, run both Simulator suites once and retain their result bundles.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
         with:
@@ -82,95 +86,61 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/DerivedData-sim \
             CODE_SIGNING_ALLOWED=NO
-      - name: Pick an iOS 27 iPhone simulator
+      - name: iOS 27.0 の iPhone 17 Pro を準備
         id: sim
         run: |
           xcrun simctl list runtimes
-          udid=$(xcrun simctl list devices available -j | python3 -c '
-          import json, re, sys
-          devices = json.load(sys.stdin)["devices"]
-          found = []
-          for runtime, entries in devices.items():
-              m = re.search(r"iOS-27-(\d+)", runtime)
-              if not m:
-                  continue
-              for d in entries:
-                  if d["name"].startswith("iPhone"):
-                      # Prefer a standard "iPhone NN Pro", then any iPhone; newest runtime first.
-                      standard = re.fullmatch(r"iPhone \d+ Pro", d["name"]) is not None
-                      found.append((standard, int(m.group(1)), d["name"], d["udid"]))
-          if not found:
-              sys.exit("no available iOS 27 iPhone simulator")
-          found.sort(reverse=True)
-          print(found[0][2], "/ iOS 27.%d" % found[0][1], file=sys.stderr)
-          print(found[0][3])
-          ')
+          udid=$(xcrun simctl create "Graffix Pro" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro "$IOS_SIM_RUNTIME")
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$udid" || true
-          xcrun simctl bootstatus "$udid" -b
-      - name: UI tests (works detail, iOS 27 Simulator)
-        # The GitHub macOS simulator / XCUITest runner sometimes hangs (seen at
-        # `app.launch()` terminating the previous test's app instance) or dies
-        # before any test runs. Guards, every one visible in this log and in the
-        # uploaded .xcresult bundles (see the summary step):
-        # - a test running past 4 min is killed as a failure instead of waiting
-        #   for the runner's own ~5 min watchdog;
-        # - a test that fails is re-run by Xcode up to 2 more times and only
-        #   passes if a run passes; a test failing all 3 runs fails the job;
-        # - Xcode does not retry a test that timed out or whose runner died
-        #   (it ran once), so only those tests run once more in a second
-        #   xcodebuild (-only-testing) and must pass there; the job still fails
-        #   if any other test failed in the first run;
-        # - if xcodebuild fails before any test started, the simulator is
-        #   rebooted and the whole suite runs once more.
-        timeout-minutes: 45
+          python3 scripts/ci-timeout.py 600 xcrun simctl bootstatus "$udid" -b
+      - name: Street・Spray・Map・Feed と描画・収集の単体テスト（iOS 27）
+        timeout-minutes: 22
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
-          # The default `bash -e` shell has no pipefail; without it `| tee` hides xcodebuild's exit code.
-          set -o pipefail
-          run_tests() {
-            bundle=$1 log=$2
-            shift 2
-            xcodebuild test \
-              -project Graffix-AR.xcodeproj -scheme Graffix-AR \
-              -destination "platform=iOS Simulator,id=$UDID" \
-              -derivedDataPath build/DerivedData-uitest \
-              -resultBundlePath "$bundle" \
-              -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 240 \
-              -maximum-test-execution-time-allowance 240 \
-              -retry-tests-on-failure -test-iterations 3 \
-              "$@" CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$log"
-          }
-          status=0
-          run_tests build/UITests.xcresult build/uitest-1.log || status=$?
-          [ "$status" -eq 0 ] && exit 0
-          if ! grep -q "^Test Case '.*' started" build/uitest-1.log; then
-            echo "::warning title=UI tests relaunched::xcodebuild test failed (exit $status) before any test started; rebooting the simulator and running the whole suite once more."
-            xcrun simctl shutdown "$UDID" || true
-            xcrun simctl boot "$UDID" || true
-            xcrun simctl bootstatus "$UDID" -b
-            status=0
-            run_tests build/UITests-relaunch.xcresult build/uitest-2.log || status=$?
-            exit "$status"
-          fi
-          failed=$(python3 scripts/ci-uitest-results.py failed build/UITests.xcresult)
-          interrupted=$(python3 scripts/ci-uitest-results.py interrupted build/UITests.xcresult)
-          [ -n "$failed" ] && echo "::error title=UI tests failed::failed in all runs: ${failed//$'\n'/ }"
-          if [ -n "$interrupted" ]; then
-            echo "::warning title=UI tests re-run::timed out or runner died (ran once, not retried by Xcode); running once more: ${interrupted//$'\n'/ }"
-            only=()
-            for t in $interrupted; do only+=("-only-testing:$t"); done
-            rerun=0
-            run_tests build/UITests-rerun.xcresult build/uitest-rerun.log "${only[@]}" || rerun=$?
-            [ -z "$failed" ] && exit "$rerun"
-          fi
-          exit "$status"
+          python3 scripts/ci-timeout.py 1200 xcodebuild test \
+            -project Graffix-AR.xcodeproj -scheme Graffix-AR \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build/DerivedData-sim -resultBundlePath build/UnitTests.xcresult \
+            -parallel-testing-enabled NO -collect-test-diagnostics never -only-testing:Graffix-ARTests CODE_SIGNING_ALLOWED=NO
+      - name: 4タブの UI テストと原寸スクリーンショット（iOS 27）
+        timeout-minutes: 35
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          python3 scripts/ci-timeout.py 1920 xcodebuild test \
+            -project Graffix-AR.xcodeproj -scheme Graffix-AR \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build/DerivedData-sim -resultBundlePath build/UITests.xcresult \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 390 \
+            -maximum-test-execution-time-allowance 480 -collect-test-diagnostics never \
+            -parallel-testing-enabled NO -only-testing:Graffix-ARUITests CODE_SIGNING_ALLOWED=NO
+      - name: iPhone SE の Street・Spray と最大文字サイズの Map・Feed（iOS 27）
+        timeout-minutes: 30
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          xcrun simctl shutdown "$UDID"
+          compact=$(xcrun simctl create "Graffix Compact" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$IOS_SIM_RUNTIME")
+          trap 'xcrun simctl delete "$compact"' EXIT
+          python3 scripts/ci-timeout.py 480 xcrun simctl bootstatus "$compact" -b
+          python3 scripts/ci-timeout.py 1200 xcodebuild test-without-building \
+            -project Graffix-AR.xcodeproj -scheme Graffix-AR \
+            -destination "platform=iOS Simulator,id=$compact" \
+            -derivedDataPath build/DerivedData-sim -resultBundlePath build/UITests-compact.xcresult \
+            -parallel-testing-enabled NO -collect-test-diagnostics never \
+            -only-testing:Graffix-ARUITests/StreetJourneyUITests/testMapAndFeedControlsAtLargestDynamicType \
+            -only-testing:Graffix-ARUITests/StreetSprayUITests/testStreetLightingReplayReactionsAndOnSiteReward \
+            -only-testing:Graffix-ARUITests/StreetSprayUITests/testSprayOnSquareWallLayerEditsAndSavedGFXC
+      - name: 一時 Simulator を削除
+        if: always() && steps.sim.outputs.udid != ''
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: xcrun simctl delete "$UDID"
       - name: UI test summary (runs, retries, durations)
         if: always() && steps.sim.outcome == 'success'
-        run: python3 scripts/ci-uitest-results.py summary build/*.xcresult
-      - name: Upload UI test results (.xcresult)
+        run: python3 scripts/ci-uitest-results.py summary build/UITests*.xcresult
+      - name: Upload test results (.xcresult)
         if: always()
         uses: actions/upload-artifact@v7
         with:

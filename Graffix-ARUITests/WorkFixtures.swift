@@ -17,27 +17,27 @@ enum WorkFixtures {
         let canvas: Data
     }
 
-    /// v3: 3 ストローク、記録時刻つき（300 ms/ダブ、ストローク間 300 ms）。
-    static let timedV3 = Fixture(
-        id: "UITEST-V3-TIMED",
-        title: "UIテスト v3 時刻あり",
+    /// 3 ストローク、記録時刻つき（300 ms/ダブ、ストローク間 300 ms）。
+    static let recorded = Fixture(
+        id: "uitest-recorded",
+        title: "UIテスト 時刻あり",
         createdAt: 1_794_700_000,
         latitude: 35.6595,
         longitude: 139.7005,
-        canvas: GFXC.encode(version: 3, created: 1_794_700_000, strokes: timedStrokes)
+        canvas: GFXC.encode(created: 1_794_700_000, strokes: timedStrokes)
     )
 
-    /// v2: 2 ストローク、時刻なし（旧形式）。
-    static let legacyV2 = Fixture(
-        id: "UITEST-V2-LEGACY",
-        title: "UIテスト v2 旧形式",
+    /// 2 ストローク、時刻なし（旧形式）。
+    static let reconstructed = Fixture(
+        id: "c549d895-4a7d-4607-9a3c-842fe924f6cc",
+        title: "UIテスト 時刻なし",
         createdAt: 1_731_600_000,
         latitude: nil,
         longitude: nil,
-        canvas: GFXC.encode(version: 2, created: 1_731_600_000, strokes: legacyStrokes)
+        canvas: try! Data(contentsOf: Bundle(for: WorkDetailUITests.self).url(forResource: "untimed-install", withExtension: "gfxc")!)
     )
 
-    static let all = [timedV3, legacyV2]
+    static let all = [recorded, reconstructed]
 
     /// アプリの `UITestWorkFixtures` が読む JSON（`[{record, canvas}]`、canvas は base64）。
     static func environmentPayload(_ fixtures: [Fixture] = all) -> String {
@@ -47,6 +47,7 @@ enum WorkFixtures {
             let createdAt: TimeInterval
             let latitude: Double?
             let longitude: Double?
+            let canonical: Bool
         }
         struct Entry: Encodable {
             let record: Record
@@ -54,7 +55,7 @@ enum WorkFixtures {
         }
         let entries = fixtures.map {
             Entry(record: Record(id: $0.id, title: $0.title, createdAt: $0.createdAt,
-                                 latitude: $0.latitude, longitude: $0.longitude),
+                                 latitude: $0.latitude, longitude: $0.longitude, canonical: $0.id != reconstructed.id),
                   canvas: $0.canvas)
         }
         let data = try! JSONEncoder().encode(entries)
@@ -82,15 +83,14 @@ enum WorkFixtures {
         let ring = (0..<n).map { i -> GFXC.Dab in
             let a = 2 * Float.pi * Float(i) / Float(n - 1)
             return GFXC.Dab(u: 0.25 * cos(a), v: 0.3 + 0.25 * sin(a),
-                            radiusMajor: 0.06, radiusMinor: 0.03, rotation: a,
-                            gradientU: cos(a), gradientV: sin(a), opacity: 0.8, softness: 0.5)
+                            side: 0.03, up: 0.06, down: 0.03, opacity: 0.8, softness: 0.5)
         }
         let strokeMs = UInt32(n - 1) * dabIntervalMs
         let offsets = (0..<n).map { UInt32($0) * dabIntervalMs }
         return [line, diagonal, ring].enumerated().map { k, dabs in
             let start = UInt32(k) * (strokeMs + strokeGapMs)
             let drips: [GFXC.Drip] = k == 1
-                ? [GFXC.Drip(u: 0.6, v: 0.6, len: 0.2, width: 0.01, opacity: 0.8)] : []
+                ? [GFXC.Drip(u: 0.6, v: 0.6, len: 0.06, width: 0.004, opacity: 0.8)] : []
             return GFXC.Stroke(
                 paletteIndex: [3, 8, 5][k],
                 dabs: dabs,
@@ -101,33 +101,15 @@ enum WorkFixtures {
         }
     }
 
-    private static var legacyStrokes: [GFXC.Stroke] {
-        let n = 40
-        let a = (0..<n).map { i -> GFXC.Dab in
-            let t = Float(i) / Float(n - 1)
-            return .circle(u: -0.4 + 0.8 * t, v: 0.2, radius: 0.06, opacity: 0.9, softness: 0.5)
-        }
-        let b = (0..<n).map { i -> GFXC.Dab in
-            let t = Float(i) / Float(n - 1)
-            return .circle(u: 0.0, v: -0.1 + 0.6 * t, radius: 0.05, opacity: 0.9, softness: 0.5)
-        }
-        return [
-            GFXC.Stroke(paletteIndex: 6, dabs: a,
-                        drips: [GFXC.Drip(u: 0.4, v: 0.2, len: 0.15, width: 0.008, opacity: 0.8)],
-                        timing: nil),
-            GFXC.Stroke(paletteIndex: 10, dabs: b, drips: [], timing: nil),
-        ]
-    }
 }
 
-/// GFXC v2/v3 エンコーダ（テスト専用。形式は `core/src/serialize.rs` 参照）。
+/// GFXC の独立エンコーダ（テスト専用。形式は `core/src/serialize.rs` 参照）。
 enum GFXC {
     struct Dab {
-        var u, v, radiusMajor, radiusMinor, rotation, gradientU, gradientV, opacity, softness: Float
+        var u, v, side, up, down, opacity, softness: Float
 
         static func circle(u: Float, v: Float, radius: Float, opacity: Float, softness: Float) -> Dab {
-            Dab(u: u, v: v, radiusMajor: radius, radiusMinor: radius, rotation: 0,
-                gradientU: 0, gradientV: 0, opacity: opacity, softness: softness)
+            Dab(u: u, v: v, side: radius, up: radius, down: radius, opacity: opacity, softness: softness)
         }
     }
 
@@ -145,49 +127,51 @@ enum GFXC {
         var paletteIndex: UInt8
         var dabs: [Dab]
         var drips: [Drip]
-        /// v3 のみ。v2 では書き出さない。
+        /// 時刻ありの fixture だけに書き出す。
         var timing: Timing?
     }
 
-    static func encode(version: UInt16, created: UInt64, strokes: [Stroke]) -> Data {
-        precondition(version == 2 || version == 3)
-        var out = [UInt8]()
-        func u8(_ x: UInt8) { out.append(x) }
-        func u16(_ x: UInt16) { withUnsafeBytes(of: x.littleEndian) { out.append(contentsOf: $0) } }
-        func u32(_ x: UInt32) { withUnsafeBytes(of: x.littleEndian) { out.append(contentsOf: $0) } }
-        func u64(_ x: UInt64) { withUnsafeBytes(of: x.littleEndian) { out.append(contentsOf: $0) } }
-        func f32(_ x: Float) { u32(x.bitPattern) }
-
-        u32(0x4746_5843) // "GFXC"
-        u16(version)
-        u16(20) // header_len
-        u64(created)
-        u8(0) // has_frame
-        out.append(contentsOf: [0, 0, 0])
-        u32(UInt32(strokes.count))
-        for s in strokes {
-            let timing = version >= 3 ? s.timing : nil
-            u8(s.paletteIndex)
-            u8(timing == nil ? 0 : 1)
-            out.append(contentsOf: [0, 0])
-            u32(UInt32(s.dabs.count))
-            for d in s.dabs {
-                for f in [d.u, d.v, d.radiusMajor, d.radiusMinor, d.rotation,
-                          d.gradientU, d.gradientV, d.opacity, d.softness] { f32(f) }
+    static func encode(created: UInt64, strokes: [Stroke]) -> Data {
+        func number<T: FixedWidthInteger>(_ value: T) -> [UInt8] {
+            withUnsafeBytes(of: value.littleEndian) { Array($0) }
+        }
+        func chunk(_ tag: UInt8, _ value: [UInt8]) -> [UInt8] {
+            [tag] + number(UInt32(value.count)) + value
+        }
+        func mark(_ kind: UInt8, _ ms: UInt32, _ u: Float, _ v: Float,
+                  _ side: Float, _ up: Float, _ down: Float, _ flow: Float, _ softness: Float) -> [UInt8] {
+            var bytes = [kind] + number(ms)
+            for value in [u, v] { bytes += number((value == 0 ? Float(0) : value).bitPattern) }
+            for value in [side * 1000, up * 1000, down * 1000, flow * 10_000, softness * 10_000] {
+                bytes += number(UInt16(value.rounded()))
             }
-            u32(UInt32(s.drips.count))
-            for d in s.drips {
-                for f in [d.u, d.v, d.len, d.width, d.opacity] { f32(f) }
+            return bytes
+        }
+        let colors: [UInt8: [UInt8]] = [3: [226, 35, 26], 8: [30, 90, 220], 5: [250, 220, 40],
+                                         6: [40, 170, 80], 10: [225, 50, 150]]
+        var layers: [UInt8] = [1, 1, 0, 1, 0]
+        layers += number(UInt32(strokes.count))
+        var endMs: UInt32 = 0
+        for (i, stroke) in strokes.enumerated() {
+            let start = stroke.timing?.startMs ?? (i == 0 ? 0 : endMs + 250)
+            layers += number(UInt32(i)) + number(start) + [0] + colors[stroke.paletteIndex]!
+            layers += number(UInt32(stroke.dabs.count + stroke.drips.count))
+            for (j, d) in stroke.dabs.enumerated() {
+                let ms = stroke.timing?.dabMs[j] ?? UInt32(j) * 16
+                layers += mark(0, ms, d.u, d.v, d.side, d.up, d.down, d.opacity, d.softness)
+                endMs = start + ms
             }
-            if let timing {
-                precondition(timing.dabMs.count == s.dabs.count && timing.dripMs.count == s.drips.count)
-                u32(timing.startMs)
-                timing.dabMs.forEach(u32)
-                timing.dripMs.forEach(u32)
+            for (j, d) in stroke.drips.enumerated() {
+                layers += mark(1, stroke.timing?.dripMs[j] ?? (endMs - start),
+                               d.u, d.v, d.width, 0, d.len, d.opacity, 0)
             }
         }
-        u32(crc32(out))
-        return Data(out)
+        let meta = number(created * 1000) + number(endMs) + [0, 0]
+        let payload = chunk(1, layers) + chunk(2, [1, 0]) + chunk(3, meta)
+        var bytes: [UInt8] = [0x43, 0x58, 0x46, 0x47, 1, 0xA5, 0, 0]
+        bytes += number(UInt32(payload.count)) + payload
+        bytes += number(crc32(bytes))
+        return Data(bytes)
     }
 
     private static func crc32(_ bytes: [UInt8]) -> UInt32 {

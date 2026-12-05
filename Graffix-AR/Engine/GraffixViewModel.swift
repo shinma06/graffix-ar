@@ -20,8 +20,9 @@ final class GraffixViewModel {
     let sprayInput = SprayInput()
 
     // Core-driven haptics and the 缶振り gesture detector.
-    let haptics = SprayHaptics()
-    private let shakeDetector = ShakeDetector()
+    private let haptics: SprayHapticEngine
+    let feedback: SensoryCoordinator
+    private let motion = CanMotionSensor()
 
     // Renderer is attached once the ARView exists.
     private(set) var renderer: WallCanvasRenderer?
@@ -39,6 +40,12 @@ final class GraffixViewModel {
     private(set) var canRedo = false
     /// Can-shake level 0..1 reported by the core (real mode's かすれ meter).
     private(set) var shakeLevel: Float = 0
+    private(set) var flare: FlareConeF?
+    private(set) var projectedFlare: [CGPoint] = []
+    private(set) var tiltDegrees = 0
+    private(set) var trackingWall = false
+    private(set) var layers: [LayerF] = []
+    private(set) var selectedLayerID: LayerId?
 
     var sprayMode: SprayModeF = .casual {
         didSet {
@@ -54,7 +61,7 @@ final class GraffixViewModel {
         }
     }
 
-    var cap: SprayCapF = .standard {
+    var cap: SprayCapF = .nyFat {
         didSet {
             engine.setCap(cap: cap)
             // キャップ交換のクリック感。
@@ -71,6 +78,9 @@ final class GraffixViewModel {
     }
 
     init(engine: Engine) {
+        let haptics = SprayHapticEngine()
+        self.haptics = haptics
+        feedback = SensoryCoordinator(haptics: haptics)
         self.engine = engine
         sprayColors = supportedSprayColors()
         presets = supportedBrushPresets()
@@ -79,13 +89,24 @@ final class GraffixViewModel {
         engine.setMode(mode: sprayMode)
         engine.setPreset(preset: preset)
         engine.setCap(cap: cap)
-        shakeDetector.onShake = { [weak self] in
-            Task { @MainActor in self?.canShaken() }
+        motion.onImpulse = { [weak self] impulse in
+            guard let self, feedback.source == .ar, feedback.isRunning else { return }
+            engine.shakeWithImpulse(impulseBps: impulse)
         }
     }
 
     func attach(renderer: WallCanvasRenderer) {
         self.renderer = renderer
+    }
+
+    func updatePose(tracking: TrackingStateF, tilt: Int32) {
+        let lostWall = trackingWall && tracking != .normal
+        trackingWall = tracking == .normal
+        tiltDegrees = Int(tilt / 1000)
+        if lostWall {
+            spraying = false
+            unlock()
+        }
     }
 
     // MARK: - Status text
@@ -110,7 +131,7 @@ final class GraffixViewModel {
 
     // MARK: - Frame application (called on main actor from the coordinator)
 
-    func apply(frameOutput out: FrameOutputF) {
+    func apply(frameOutput out: FrameOutputF, inputGeneration: UInt64? = nil) {
         aimedWallID = out.aimedWallId
         lockedWallID = out.lockedWallId
         distanceM = out.distanceM
@@ -118,15 +139,17 @@ final class GraffixViewModel {
         lidarFused = out.distanceLidarFused
         strokeActive = out.strokeActive
         shakeLevel = out.spray.shakeLevel
+        flare = out.flareCone
+        layers = out.layers
+        selectedLayerID = out.selectedLayerId
         wallCount = engine.wallCount()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
-        // Haptics run from core truth: on/off, flow, density.
-        haptics.updateSpray(out.spray)
-
-        if out.canvasDirty {
-            renderCanvas()
+        if feedback.source == .ar, inputGeneration == nil || inputGeneration == sprayInput.snapshot.generation {
+            feedback.apply(out.audio, sharpness: out.spray.density)
         }
+        renderer?.update(out, engine: engine)
+        projectedFlare = renderer?.projectedFlare(out) ?? []
     }
 
     private func renderCanvas() {
@@ -140,25 +163,26 @@ final class GraffixViewModel {
     }
 
     func unlock() {
+        resetARFeedback()
         engine.unlock()
     }
 
     func undo() {
-        _ = engine.undo()
+        _ = try? engine.undo()
         renderCanvas()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
     }
 
     func redo() {
-        _ = engine.redo()
+        _ = try? engine.redo()
         renderCanvas()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
     }
 
     func clearCanvas() {
-        engine.clear()
+        try? engine.clear()
         renderCanvas()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
@@ -171,32 +195,49 @@ final class GraffixViewModel {
 
     // MARK: - 缶を振る (shake detection)
 
+    func resetARFeedback() {
+        if feedback.source == .ar { feedback.reset() }
+    }
+
     func startShakeDetection() {
-        shakeDetector.start()
+        feedback.activate(for: .ar) { [weak self] in
+            self?.sprayInput.invalidate()
+            self?.spraying = false
+            self?.engine.stopSensory()
+        }
+        motion.start()
     }
 
     func stopShakeDetection() {
-        shakeDetector.stop()
+        motion.stop()
+        feedback.deactivate(for: .ar)
     }
 
-    /// Device-shake gesture: rattle the can in the core and the hands.
-    private func canShaken() {
-        engine.shake()
-        haptics.rattle()
-    }
 }
 
 /// Spray-button state shared between the main actor (UI) and the AR delegate
 /// queue (`Engine::tick` input). `Engine` is `Sendable`; this is the only UI
 /// bit that crosses threads.
 final class SprayInput: Sendable {
-    private let flag = OSAllocatedUnfairLock(initialState: false)
+    struct Snapshot: Sendable {
+        var pressed = false
+        var pressureBps: UInt16 = 10_000
+        var generation: UInt64 = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: Snapshot())
 
     func set(_ value: Bool) {
-        flag.withLock { $0 = value }
+        state.withLock { $0.pressed = value }
     }
 
-    var value: Bool {
-        flag.withLock { $0 }
+    func invalidate() {
+        state.withLock {
+            $0.pressed = false
+            $0.generation &+= 1
+        }
     }
+
+    var snapshot: Snapshot { state.withLock { $0 } }
+    func setPressure(_ bps: UInt16) { state.withLock { $0.pressureBps = bps } }
+    var value: Bool { snapshot.pressed }
 }

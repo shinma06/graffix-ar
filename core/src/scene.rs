@@ -8,10 +8,12 @@
 //! a key light whose falloff depends on the situation; a filmic exposure
 //! curve maps it to sRGB.
 
-use crate::canvas::{Dab, Drip};
 use crate::ffi::ColorF;
+use crate::ffi::{FinishF, LightingMixF, WallFreshnessF};
+use crate::live::LiveRaster;
 use crate::math::Vec2;
-use crate::raster::{linear_to_srgb, srgb_to_linear, PaintLayer, View};
+use crate::raster::{linear_to_srgb, srgb_to_linear, View};
+use graffix_verified::lighting_visibility;
 
 /// Horizontal field of view of the simulated viewer (an iPhone wide camera
 /// in landscape is ~65°; 60° keeps the framing slightly conservative).
@@ -33,8 +35,6 @@ const EXPOSURE: f32 = 1.6;
 pub enum Lighting {
     /// 晴れの昼: sun from above plus blue sky fill.
     Day,
-    /// 曇り: flat, soft daylight.
-    Overcast,
     /// 夕方: low warm sun raking from the left, dim violet fill.
     Dusk,
     /// 夜: dark ambient, one street light above the work.
@@ -42,32 +42,20 @@ pub enum Lighting {
 }
 
 /// Supported lightings.
-pub const LIGHTINGS: &[Lighting] = &[
-    Lighting::Day,
-    Lighting::Overcast,
-    Lighting::Dusk,
-    Lighting::Night,
-];
+pub const LIGHTINGS: &[Lighting] = &[Lighting::Day, Lighting::Dusk, Lighting::Night];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Material {
     /// 打ちっぱなしコンクリート: porous, grainy.
     Concrete,
     /// シャッター: corrugated painted steel, smooth and a little glossy.
-    Shutter,
+    MetalShutter,
     /// レンガ: running-bond bricks with recessed mortar.
     Brick,
-    /// 白いモルタル壁: smooth rendered wall.
-    Plaster,
 }
 
 /// Supported wall materials.
-pub const MATERIALS: &[Material] = &[
-    Material::Concrete,
-    Material::Shutter,
-    Material::Brick,
-    Material::Plaster,
-];
+pub const MATERIALS: &[Material] = &[Material::Concrete, Material::MetalShutter, Material::Brick];
 
 /// Wall recolors. "Keep the material's own color" is `Scene::wall_color ==
 /// None`, not an entry here.
@@ -131,37 +119,12 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    pub fn of<'a>(
-        dabs: impl Iterator<Item = &'a Dab>,
-        drips: impl Iterator<Item = &'a Drip>,
-    ) -> Option<Self> {
-        let mut b: Option<Bounds> = None;
-        let mut add = |lo: Vec2, hi: Vec2| {
-            b = Some(match b {
-                None => Bounds { min: lo, max: hi },
-                Some(o) => Bounds {
-                    min: Vec2::new(o.min.x.min(lo.x), o.min.y.min(lo.y)),
-                    max: Vec2::new(o.max.x.max(hi.x), o.max.y.max(hi.y)),
-                },
-            })
-        };
-        for d in dabs {
-            let r = d.radius_major.max(d.radius_minor);
-            add(
-                Vec2::new(d.uv.x - r, d.uv.y - r),
-                Vec2::new(d.uv.x + r, d.uv.y + r),
-            );
+    pub fn union(self, b: Self) -> Self {
+        Self {
+            min: Vec2::new(self.min.x.min(b.min.x), self.min.y.min(b.min.y)),
+            max: Vec2::new(self.max.x.max(b.max.x), self.max.y.max(b.max.y)),
         }
-        for d in drips {
-            let w = d.width * 0.5;
-            add(
-                Vec2::new(d.uv.x - w, d.uv.y - d.len),
-                Vec2::new(d.uv.x + w, d.uv.y + w),
-            );
-        }
-        b
     }
-
     pub fn width(&self) -> f32 {
         self.max.x - self.min.x
     }
@@ -211,7 +174,7 @@ pub fn view_for(bounds: Option<Bounds>, framing: Framing, width: u32, height: u3
 struct Surface {
     albedo: [f32; 3],
     /// Fraction of sprayed paint that stays visible here (porosity, recesses).
-    paint_hold: f32,
+
     /// Shading from relief (ribs, mortar joints), multiplies lighting.
     relief: f32,
     /// Specular glare weight (metal).
@@ -266,7 +229,7 @@ impl Material {
                 b: 145,
                 a: 255,
             },
-            Material::Shutter => ColorF {
+            Material::MetalShutter => ColorF {
                 r: 170,
                 g: 175,
                 b: 180,
@@ -276,12 +239,6 @@ impl Material {
                 r: 150,
                 g: 74,
                 b: 52,
-                a: 255,
-            },
-            Material::Plaster => ColorF {
-                r: 226,
-                g: 223,
-                b: 214,
                 a: 255,
             },
         }
@@ -296,19 +253,18 @@ impl Material {
                 Surface {
                     albedo: scale(base, k),
                     // Paint sinks into the pores; peaks of the grain stay bare-ish.
-                    paint_hold: 0.9 - 0.25 * (grain - 0.5).max(0.0),
                     relief: 1.0,
                     sheen: 0.0,
                 }
             }
-            Material::Shutter => {
+            Material::MetalShutter => {
                 const PERIOD_M: f32 = 0.076;
                 let phase = (p.y / PERIOD_M).fract();
                 let rib = (phase * std::f32::consts::TAU).cos();
                 let streak = value_noise(Vec2::new(p.x, p.y * 0.05), 0.2, 4);
                 Surface {
                     albedo: scale(base, 0.95 + 0.08 * (streak - 0.5)),
-                    paint_hold: 1.0,
+
                     relief: 0.84 + 0.16 * rib,
                     sheen: (rib.max(0.0)).powi(8) * 0.35,
                 }
@@ -341,7 +297,7 @@ impl Material {
                             }),
                             0.9 + 0.15 * grain,
                         ),
-                        paint_hold: 0.6,
+
                         relief: 0.8,
                         sheen: 0.0,
                     }
@@ -349,19 +305,10 @@ impl Material {
                     let tone = 0.82 + 0.3 * hash2(col as i32, row as i32, 6);
                     Surface {
                         albedo: scale(base, tone * (0.92 + 0.12 * grain)),
-                        paint_hold: 0.88,
+
                         relief: 1.0,
                         sheen: 0.0,
                     }
-                }
-            }
-            Material::Plaster => {
-                let g = value_noise(p, 0.02, 7);
-                Surface {
-                    albedo: scale(base, 0.96 + 0.06 * g),
-                    paint_hold: 1.0,
-                    relief: 1.0,
-                    sheen: 0.0,
                 }
             }
         }
@@ -376,7 +323,6 @@ fn illumination(lighting: Lighting, p: Vec2, view: &View, work: Option<Bounds>) 
     let nx = ((p.x - view.left_u) / view.width_m()).clamp(0.0, 1.0);
     let (ambient, key, key_amount) = match lighting {
         Lighting::Day => ([0.30, 0.34, 0.40], [1.00, 0.96, 0.88], 0.88 + 0.12 * ny),
-        Lighting::Overcast => ([0.78, 0.80, 0.84], [0.0; 3], 0.0),
         Lighting::Dusk => ([0.16, 0.13, 0.22], [1.00, 0.52, 0.26], 0.75 - 0.45 * nx),
         Lighting::Night => {
             // Point light out from the wall above the work: E ∝ cos³θ / h².
@@ -386,7 +332,7 @@ fn illumination(lighting: Lighting, p: Vec2, view: &View, work: Option<Bounds>) 
             let r2 = d.x * d.x + d.y * d.y;
             let h2 = STREETLIGHT_OUT_M * STREETLIGHT_OUT_M;
             let falloff = (h2 / (h2 + r2)).powf(1.5);
-            ([0.018, 0.022, 0.04], [1.00, 0.82, 0.55], 2.6 * falloff)
+            ([0.018, 0.022, 0.04], [1.00, 0.82, 0.55], 0.22 * falloff)
         }
     };
     let e = [
@@ -402,33 +348,227 @@ fn tone(c: f32) -> u8 {
     (linear_to_srgb(mapped) * 255.0 + 0.5) as u8
 }
 
-/// Composite `layer` onto the scene's wall and light it. Returns opaque
-/// RGBA8, row-major from the top-left.
-pub fn compose(layer: &PaintLayer, scene: Scene, work: Option<Bounds>) -> Vec<u8> {
-    let view = layer.view;
+pub fn lighting_for_scene(
+    ambient_lux: u32,
+    sun_elevation_mdeg: i32,
+) -> lighting_visibility::LightingMix {
+    lighting_visibility::compute_lighting_state(ambient_lux, sun_elevation_mdeg)
+}
+pub fn freshness_for_wall(
+    created_at_ms: u64,
+    heart_count: u32,
+    fire_count: u32,
+    pinned_drop: bool,
+    now_ms: u64,
+) -> lighting_visibility::WallFreshness {
+    lighting_visibility::compute_wall_freshness(
+        created_at_ms,
+        heart_count,
+        fire_count,
+        pinned_drop,
+        now_ms,
+    )
+}
+#[uniffi::export]
+pub fn compute_lighting_state(ambient_lux: u32, sun_elevation_mdeg: i32) -> LightingMixF {
+    let m = lighting_for_scene(ambient_lux, sun_elevation_mdeg);
+    LightingMixF {
+        ambient_bps: m.ambient_bps,
+        bloom_bps: m.bloom_bps,
+        uv_bps: m.uv_bps,
+    }
+}
+#[uniffi::export]
+pub fn compute_wall_freshness(
+    created_at_ms: u64,
+    heart_count: u32,
+    fire_count: u32,
+    pinned_drop: bool,
+    now_ms: u64,
+) -> WallFreshnessF {
+    let f = freshness_for_wall(created_at_ms, heart_count, fire_count, pinned_drop, now_ms);
+    WallFreshnessF {
+        age_hours: f.age_hours,
+        heat_bps: f.heat_bps,
+        opacity_bps: f.opacity_bps,
+    }
+}
+#[derive(Clone, Copy)]
+struct WallPixel {
+    rgb: [f32; 3],
+    luma: f32,
+}
+fn wall_row(
+    view: View,
+    y: u32,
+    scene: Scene,
+    work: Option<Bounds>,
+    base: [f32; 3],
+) -> Vec<WallPixel> {
+    (0..view.width)
+        .map(|x| {
+            let p = view.wall_at(x, y);
+            let wall = scene.material.surface(p, base);
+            let (light, key) = illumination(scene.lighting, p, &view, work);
+            let rgb =
+                std::array::from_fn(|i| wall.albedo[i] * light[i] * wall.relief + wall.sheen * key);
+            WallPixel {
+                rgb,
+                luma: rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722,
+            }
+        })
+        .collect()
+}
+fn grain(wall: &[Vec<WallPixel>; 3], x: usize) -> f32 {
+    let left = x.saturating_sub(1);
+    let right = (x + 1).min(wall[1].len() - 1);
+    let sum: f32 = wall
+        .iter()
+        .map(|r| r[left].luma + r[x].luma + r[right].luma)
+        .sum();
+    ((wall[1][x].luma + 0.05) / (sum / 9. + 0.05)).clamp(0.6, 1.4)
+}
+const BLUR_RADIUS: usize = 4;
+const ROWS: usize = 2 * BLUR_RADIUS + 1;
+fn gaussian() -> [f32; ROWS] {
+    let w = std::array::from_fn(|i| (-((i as f32 - 4.).powi(2)) / 8.).exp());
+    let norm: f32 = w.iter().sum();
+    w.map(|x| x / norm)
+}
+/// Keep only the nine rows needed for the two separable Gaussian passes.
+struct Bloom {
+    weights: [f32; ROWS],
+    rows: [Vec<[f32; 3]>; ROWS],
+    scene: [Vec<[f32; 3]>; ROWS],
+}
+impl Bloom {
+    fn new(width: usize) -> Self {
+        Self {
+            weights: gaussian(),
+            rows: std::array::from_fn(|_| vec![[0.; 3]; width]),
+            scene: std::array::from_fn(|_| vec![[0.; 3]; width]),
+        }
+    }
+    fn push(&mut self, y: usize, lit: &[[f32; 3]], emitted: &[[f32; 3]]) {
+        self.scene[y % ROWS].copy_from_slice(lit);
+        let row = &mut self.rows[y % ROWS];
+        for (x, pixel) in row.iter_mut().enumerate() {
+            *pixel = [0.; 3];
+            for (i, w) in self.weights.iter().enumerate() {
+                let sample = emitted[(x + i).saturating_sub(BLUR_RADIUS).min(emitted.len() - 1)];
+                for c in 0..3 {
+                    pixel[c] += sample[c] * w
+                }
+            }
+        }
+    }
+    fn emit(&self, y: usize, height: usize, out: &mut Vec<u8>) {
+        for (x, p) in self.scene[y % ROWS].iter().enumerate() {
+            let mut rgb = *p;
+            for (i, w) in self.weights.iter().enumerate() {
+                let row = (y + i).saturating_sub(BLUR_RADIUS).min(height - 1);
+                let blurred = self.rows[row % ROWS][x];
+                for c in 0..3 {
+                    rgb[c] += 0.65 * w * blurred[c]
+                }
+            }
+            out.extend_from_slice(&[tone(rgb[0]), tone(rgb[1]), tone(rgb[2]), 255]);
+        }
+    }
+}
+pub fn compose(
+    raster: &LiveRaster,
+    view: View,
+    scene: Scene,
+    work: Option<Bounds>,
+    now: u32,
+) -> Vec<u8> {
+    let (lux, sun, light_z) = match scene.lighting {
+        Lighting::Day => (1000, 6000, 0.88_f32),
+        Lighting::Dusk => (500, 0, 0.40),
+        Lighting::Night => (0, -6000, 0.75),
+    };
+    let mix = lighting_for_scene(lux, sun);
+    let ambient = f32::from(mix.ambient_bps) / 10000.;
+    let bloom = f32::from(mix.bloom_bps) / 10000.;
+    let uv_mix = f32::from(mix.uv_bps) / 10000.;
+    // The preview camera faces the wall. With unit L and V=N, (N·H)^32 = ((1+Lz)/2)^16.
+    let spec_lobe = ((1. + light_z) * 0.5).powi(16);
     let base = lin(scene
         .wall_color
         .map_or(scene.material.natural(), WallColor::rgba));
-    let mut out = Vec::with_capacity(view.width as usize * view.height as usize * 4);
-    for y in 0..view.height {
-        for x in 0..view.width {
-            let p = view.wall_at(x, y);
-            let s = scene.material.surface(p, base);
-            let paint = layer.get(x, y);
-            let held = s.paint_hold;
-            let cover = paint[3] * held;
-            let (e, key) = illumination(scene.lighting, p, &view, work);
-            let glare = s.sheen * key * (1.0 - cover);
-            for c in 0..3 {
-                let surface = s.albedo[c] * (1.0 - cover) + paint[c] * held;
-                out.push(tone(surface * e[c] * s.relief + glare));
+    let layers: Vec<_> = raster.layers.iter().filter(|l| l.visible).collect();
+    let (w, h) = (view.width as usize, view.height as usize);
+    let mut blur =
+        (bloom > 0. && layers.iter().any(|l| l.finish.material()[1] != 0)).then(|| Bloom::new(w));
+    let mut out = Vec::with_capacity(w * h * 4);
+    let mut wall = std::array::from_fn(|i| {
+        wall_row(
+            view,
+            (i as u32).saturating_sub(1).min(view.height - 1),
+            scene,
+            work,
+            base,
+        )
+    });
+    let mut lit = vec![[0.; 3]; w];
+    let mut emission = vec![[0.; 3]; w];
+    for y in 0..h {
+        for x in 0..w {
+            let p = view.wall_at(x as u32, y as u32);
+            let mut rgb = wall[1][x].rgb;
+            let mut glow = [0.; 3];
+            let mut texture = None;
+            for l in &layers {
+                let Some((color, surface)) = raster.sample(l.id, p, now) else {
+                    continue;
+                };
+                let a = f32::from(color[3]) / 255.;
+                let uv = f32::from(surface[3]) / 255.;
+                let alpha = a * (1. - uv + uv * uv_mix);
+                if alpha == 0. {
+                    continue;
+                }
+                let grain = *texture.get_or_insert_with(|| grain(&wall, x));
+                let spec = (0.65 * f32::from(surface[1]) + 0.35 * f32::from(surface[0])) / 255.
+                    * spec_lobe;
+                let pulse = if l.finish == FinishF::Plasma {
+                    0.875 + 0.125 * (std::f32::consts::TAU * (now % 2000) as f32 / 2000.).cos()
+                } else {
+                    1.
+                };
+                for i in 0..3 {
+                    let pigment = f32::from(color[i]) / f32::from(color[3]);
+                    rgb[i] = rgb[i] * (1. - alpha) + (pigment * grain * ambient + spec) * alpha;
+                    glow[i] = glow[i] * (1. - alpha)
+                        + pigment * alpha * f32::from(surface[2]) / 255. * bloom * pulse * 1.65;
+                }
             }
-            out.push(255);
+            lit[x] = std::array::from_fn(|i| rgb[i] + glow[i]);
+            emission[x] = glow;
+        }
+        if let Some(blur) = &mut blur {
+            blur.push(y, &lit, &emission);
+            if y >= BLUR_RADIUS {
+                blur.emit(y - BLUR_RADIUS, h, &mut out)
+            }
+        } else {
+            for rgb in &lit {
+                out.extend_from_slice(&[tone(rgb[0]), tone(rgb[1]), tone(rgb[2]), 255]);
+            }
+        }
+        if y + 1 < h {
+            wall.rotate_left(1);
+            wall[2] = wall_row(view, ((y + 2).min(h - 1)) as u32, scene, work, base)
+        }
+    }
+    if let Some(blur) = &blur {
+        for y in h.saturating_sub(BLUR_RADIUS)..h {
+            blur.emit(y, h, &mut out)
         }
     }
     out
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,7 +588,7 @@ mod tests {
     }
 
     fn blank(view: View, scene: Scene) -> Vec<u8> {
-        compose(&PaintLayer::new(view), scene, Some(work_bounds()))
+        compose(&LiveRaster::default(), view, scene, Some(work_bounds()), 0)
     }
 
     fn scene(lighting: Lighting, material: Material) -> Scene {
@@ -499,6 +639,101 @@ mod tests {
     }
 
     #[test]
+    fn studio_light_orders_bare_walls_and_emissive_paint_spills_outside_coverage() {
+        use crate::canvas::Drawing;
+        use crate::ffi::{LayerId, MarkF, MarkKindF, SprayCapF, StrokeF};
+        use crate::live::Update;
+        let dab = MarkF {
+            kind: MarkKindF::Dab,
+            u_m: 0.,
+            v_m: 0.,
+            side_mm: 70,
+            up_mm: 70,
+            down_mm: 70,
+            flow_bps: 10000,
+            softness_bps: 1200,
+            offset_ms: 0,
+        };
+        for finish in [FinishF::UvNight, FinishF::NeonLuminous, FinishF::Plasma] {
+            let mut layer = Drawing::base_layer();
+            layer.finish = finish;
+            let doc = Drawing {
+                layers: vec![layer],
+                strokes: vec![std::sync::Arc::new(StrokeF {
+                    layer_id: LayerId::BASE,
+                    cap: SprayCapF::NYFat,
+                    color: ColorF {
+                        r: 165,
+                        g: 80,
+                        b: 255,
+                        a: 255,
+                    },
+                    start_ms: 0,
+                    marks: vec![dab],
+                })],
+                ..Drawing::default()
+            };
+            let mut paint = LiveRaster::default();
+            paint.update(&doc, Update::Rebuild, 0).unwrap();
+            for framing in [
+                Framing::Distance(3.),
+                Framing::FitWork,
+                Framing::Distance(6.),
+            ] {
+                let view = view_for(doc.bounds(), framing, 240, 180);
+                for material in [Material::Concrete, Material::Brick, Material::MetalShutter] {
+                    let render =
+                        |r, light| compose(r, view, scene(light, material), doc.bounds(), 0);
+                    let empty = LiveRaster::default();
+                    let day = render(&empty, Lighting::Day);
+                    let dusk = render(&empty, Lighting::Dusk);
+                    let night = render(&empty, Lighting::Night);
+                    for ((n, e), d) in night
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dusk.as_chunks::<4>().0)
+                        .zip(day.as_chunks::<4>().0)
+                    {
+                        assert!(luminance(n) < luminance(e) && luminance(e) < luminance(d));
+                    }
+                    if finish == FinishF::UvNight {
+                        assert_eq!(render(&paint, Lighting::Day), day);
+                    }
+                    let lit = render(&paint, Lighting::Night);
+                    let center = (90 * 240 + 120) * 4;
+                    if finish == FinishF::UvNight
+                        && matches!(framing, Framing::Distance(m) if m == 3.)
+                        && material == Material::Concrete
+                    {
+                        // The paint center and unpainted edge independently exercise emission and spill.
+                        for (dx, reference) in [(0, [237u8, 162, 254]), (6, [106, 78, 132])] {
+                            let offset = center + dx * 4;
+                            for (actual, expected) in lit[offset..offset + 3].iter().zip(reference) {
+                                assert!(actual.abs_diff(expected) <= 1, "night UV at x+{dx}: {actual} vs {expected}");
+                            }
+                        }
+                    }
+                    assert!(
+                        luminance(&lit[center..center + 4])
+                            > luminance(&night[center..center + 4]) + 25.
+                    );
+                    assert!(
+                        (121..160).any(|x| {
+                            let i = (90 * 240 + x) * 4;
+                            paint
+                                .sample(LayerId::BASE, view.wall_at(x as u32, 90), 0)
+                                .is_none()
+                                && lit[i + 2] > night[i + 2].saturating_add(3)
+                        }),
+                        "missing spill for {finish:?} at {framing:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn night_is_darker_than_day_and_lit_under_the_street_light() {
         let view = view_for(Some(work_bounds()), Framing::Distance(6.0), 120, 90);
         let day = blank(view, scene(Lighting::Day, Material::Concrete));
@@ -514,55 +749,22 @@ mod tests {
     #[test]
     fn dusk_rakes_from_the_left() {
         let view = view_for(None, Framing::Distance(3.0), 100, 20);
-        let img = blank(view, scene(Lighting::Dusk, Material::Plaster));
+        let img = blank(view, scene(Lighting::Dusk, Material::Concrete));
         let left: f32 = luminance(&img[..(20 * 4)]);
         let right: f32 = luminance(&img[(80 * 4)..(100 * 4)]);
         assert!(left > right);
     }
 
     #[test]
-    fn wall_color_recolors_the_wall_not_the_paint() {
-        let view = View::centered(Vec2::new(0.0, 0.0), 0.01, 40, 40);
-        let mut layer = PaintLayer::new(view);
-        let red = ColorF {
-            r: 230,
-            g: 20,
-            b: 20,
-            a: 255,
-        };
-        layer.stamp_dab(
-            &Dab::circle(Vec2::new(0.0, 0.0), 0.12, 1.0, 0.0),
-            red.into(),
-        );
-        let s = |wall_color| Scene {
-            lighting: Lighting::Overcast,
-            material: Material::Plaster,
-            wall_color,
-        };
-        let white = compose(&layer, s(Some(WallColor::White)), None);
-        let navy = compose(&layer, s(Some(WallColor::Navy)), None);
-        let at = |img: &[u8], x: u32, y: u32| {
-            let i = ((y * 40 + x) * 4) as usize;
-            [img[i] as i32, img[i + 1] as i32, img[i + 2] as i32]
-        };
-        // Bare corner: very different.
-        let (w, n) = (at(&white, 1, 1), at(&navy, 1, 1));
-        assert!((w[0] - n[0]).abs() > 100);
-        // Opaque paint core: almost unchanged, and red.
-        let (w, n) = (at(&white, 20, 20), at(&navy, 20, 20));
-        assert!((w[0] - n[0]).abs() < 12 && w[0] > 150 && w[1] < 80);
-    }
-
-    #[test]
     fn no_wall_color_keeps_the_material_color() {
         let view = View::centered(Vec2::new(0.0, 0.0), 0.01, 16, 16);
-        let layer = PaintLayer::new(view);
+        let layer = LiveRaster::default();
         let s = |wall_color| Scene {
-            lighting: Lighting::Overcast,
+            lighting: Lighting::Day,
             material: Material::Brick,
             wall_color,
         };
-        let natural = compose(&layer, s(None), None);
+        let natural = compose(&layer, view, s(None), None, 0);
         // Brick is red-brown on its own; every recolor replaces that.
         let red_lead = |img: &[u8]| {
             img.chunks(4)
@@ -572,7 +774,7 @@ mod tests {
         };
         assert!(red_lead(&natural) > 40);
         for &c in WALL_COLORS {
-            let recolored = compose(&layer, s(Some(c)), None);
+            let recolored = compose(&layer, view, s(Some(c)), None, 0);
             assert_ne!(recolored, natural, "{c:?}");
             assert!(red_lead(&recolored) < red_lead(&natural), "{c:?}");
         }
@@ -581,7 +783,7 @@ mod tests {
     #[test]
     fn shutter_has_horizontal_ribs_and_concrete_grain() {
         let view = View::centered(Vec2::new(0.0, 0.0), 0.004, 4, 100);
-        let img = blank(view, scene(Lighting::Overcast, Material::Shutter));
+        let img = blank(view, scene(Lighting::Day, Material::MetalShutter));
         let rows: Vec<i32> = (0..100).map(|y| img[(y * 4 * 4) as usize] as i32).collect();
         let span = rows.iter().max().unwrap() - rows.iter().min().unwrap();
         assert!(span > 20, "rib contrast {span}");
@@ -590,33 +792,17 @@ mod tests {
         assert!((row[0] as i32 - row[8] as i32).abs() < 8);
 
         let view = View::centered(Vec2::new(0.0, 0.0), 0.002, 64, 1);
-        let img = blank(view, scene(Lighting::Overcast, Material::Concrete));
+        let img = blank(view, scene(Lighting::Day, Material::Concrete));
         let vals: Vec<i32> = img.chunks(4).map(|p| p[0] as i32).collect();
         assert!(vals.iter().max().unwrap() - vals.iter().min().unwrap() > 8);
     }
 
     #[test]
-    fn mortar_holds_less_paint_than_brick() {
+    fn mortar_is_recessed_against_brick() {
         let s = Material::Brick;
         let base = lin(s.natural());
         let mortar = s.surface(Vec2::new(0.1, 0.004), base);
         let brick = s.surface(Vec2::new(0.1, 0.04), base);
-        assert!(mortar.paint_hold < brick.paint_hold);
         assert!(mortar.relief < brick.relief);
-    }
-
-    #[test]
-    fn bounds_cover_dabs_and_drips() {
-        let dabs = [Dab::circle(Vec2::new(0.2, 0.3), 0.05, 1.0, 0.5)];
-        let drips = [Drip {
-            uv: Vec2::new(-0.1, 0.0),
-            len: 0.3,
-            width: 0.01,
-            opacity: 1.0,
-        }];
-        let b = Bounds::of(dabs.iter(), drips.iter()).unwrap();
-        assert!((b.min.x + 0.105).abs() < 1e-6 && (b.min.y + 0.3).abs() < 1e-6);
-        assert!((b.max.x - 0.25).abs() < 1e-6 && (b.max.y - 0.35).abs() < 1e-6);
-        assert!(Bounds::of([].iter(), [].iter()).is_none());
     }
 }

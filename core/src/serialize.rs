@@ -1,347 +1,353 @@
-//! Canvas wire format (little-endian), designed to be uploaded and
-//! re-anchored in later phases.
-//!
-//! ```text
-//! offset  field
-//! 0       magic "GFXC"                  u32
-//! 4       format version = 3            u16  (v1/v2 payloads still decode)
-//! 6       header_len                    u16  (bytes before stroke data)
-//! 8       created_unix_time             u64
-//! 16      has_frame                     u8
-//! 17      (reserved)                    u8 x 3
-//! 20      frame.origin                  f32 x 3   (only if has_frame)
-//! 32      frame.axis_u                  f32 x 3
-//! 44      frame.axis_v                  f32 x 3
-//! 56      (normal = u x v, not stored)
-//! 56/20   stroke_count                  u32       ("body" starts here)
-//! +4      per stroke: palette_index     u8
-//!         stroke_flags (v3)             u8   bit0 = has_timing
-//!         reserved                      u8 x 2
-//!         dab_count                     u32
-//!         per dab (v2):                 f32 x 9
-//!           u, v, radius_major, radius_minor, rotation,
-//!           gradient_u, gradient_v, opacity, softness
-//!         drip_count                    u32  (v2 only)
-//!         per drip: u, v, len, width, opacity  f32 x 5
-//!         if has_timing (v3):
-//!           start_ms                    u32  canvas time at stroke start
-//!           per dab:  t_ms              u32  offset from start_ms
-//!           per drip: t_ms              u32  offset from start_ms
-//! end-4   crc32 (IEEE) of all preceding bytes   u32
-//! ```
-//!
-//! v1 note: dabs were 4 floats (u, v, radius, opacity) and there were no
-//! drips. v1 data decodes into v2's model as circular dabs (major = minor =
-//! radius, no gradient, default softness 0.5).
-//!
-//! v2 note: identical to v3 minus timing; the flags byte was reserved (0),
-//! so v2 strokes decode as untimed (`timing: None`) and the timelapse
-//! synthesizes a schedule for them. v3 offsets are non-decreasing per
-//! stroke; anything else is rejected as corrupt.
-//!
-//! Strokes are pure wall-local geometry relative to `frame`; nothing in the
-//! format ties a work to a world position, so a later phase can attach a
-//! location/wall anchor when the work is uploaded.
+//! Single GFXC container. All reads stay inside a bounded TLV cursor.
+use crate::canvas::{Drawing, MAX_LAYERS, MAX_MARKS, MAX_STROKES};
+use crate::ffi::*;
+use graffix_verified::gfxc_codec;
+use std::sync::Arc;
 
-use crate::canvas::{Canvas, Dab, Drip, Stroke, StrokeTiming};
-use crate::math::{PlaneFrame, Vec2, Vec3};
-
-const MAGIC: u32 = 0x4746_5843; // "GFXC"
-const VERSION: u16 = 3;
-/// Stroke flag: a timing block follows the drips.
-const STROKE_HAS_TIMING: u8 = 1;
-const HEADER_LEN: u16 = 20;
-
-/// Minimum sane length of a dab section before we alloc.
-const MAX_STROKES: usize = 4096;
-const MAX_DABS_PER_STROKE: usize = 1 << 20;
-const MAX_DRIPS_PER_STROKE: usize = 1 << 20;
-/// Default edge softness for v1 dabs (which carried no softness field).
-const V1_SOFTNESS: f32 = 0.5;
-
-pub fn encode(canvas: &Canvas, created_unix_time: u64) -> Vec<u8> {
-    let has_frame = canvas.frame().is_some();
-    let mut out = Vec::with_capacity(HEADER_LEN as usize + 64);
-    out.extend_from_slice(&MAGIC.to_le_bytes());
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    out.extend_from_slice(&HEADER_LEN.to_le_bytes());
-    out.extend_from_slice(&created_unix_time.to_le_bytes());
-    out.push(has_frame as u8);
-    out.extend_from_slice(&[0; 3]);
-    debug_assert_eq!(out.len(), HEADER_LEN as usize);
-
-    if let Some(f) = canvas.frame() {
-        push_v3(&mut out, f.origin);
-        push_v3(&mut out, f.u);
-        push_v3(&mut out, f.v);
-    }
-
-    push_u32(&mut out, canvas.strokes().len() as u32);
-    for s in canvas.strokes() {
-        out.push(s.palette_index);
-        out.push(if s.timing.is_some() { STROKE_HAS_TIMING } else { 0 });
-        out.extend_from_slice(&[0; 2]);
-        push_u32(&mut out, s.dabs.len() as u32);
-        for d in &s.dabs {
-            push_f32(&mut out, d.uv.x);
-            push_f32(&mut out, d.uv.y);
-            push_f32(&mut out, d.radius_major);
-            push_f32(&mut out, d.radius_minor);
-            push_f32(&mut out, d.rotation);
-            push_f32(&mut out, d.gradient.x);
-            push_f32(&mut out, d.gradient.y);
-            push_f32(&mut out, d.opacity);
-            push_f32(&mut out, d.softness);
-        }
-        push_u32(&mut out, s.drips.len() as u32);
-        for d in &s.drips {
-            push_f32(&mut out, d.uv.x);
-            push_f32(&mut out, d.uv.y);
-            push_f32(&mut out, d.len);
-            push_f32(&mut out, d.width);
-            push_f32(&mut out, d.opacity);
-        }
-        if let Some(t) = &s.timing {
-            debug_assert_eq!(t.dab_ms.len(), s.dabs.len());
-            debug_assert_eq!(t.drip_ms.len(), s.drips.len());
-            push_u32(&mut out, t.start_ms);
-            for i in 0..s.dabs.len() {
-                push_u32(&mut out, t.dab_ms.get(i).copied().unwrap_or(0));
-            }
-            for i in 0..s.drips.len() {
-                push_u32(&mut out, t.drip_ms.get(i).copied().unwrap_or(0));
-            }
-        }
-    }
-
-    let crc = crc32(&out);
-    out.extend_from_slice(&crc.to_le_bytes());
-    out
+const MAGIC: [u8; 4] = 0x47465843_u32.to_le_bytes();
+pub const FILE_LIMIT: usize = 64 << 20;
+pub fn take_end(cursor: u32, len: u32, limit: u32) -> Option<u32> {
+    gfxc_codec::take(cursor, len, limit)
+}
+pub fn checked_block_len(count: u32, stride: u32, limit: u32) -> Option<u32> {
+    gfxc_codec::block_len(count, stride, limit)
 }
 
-pub fn decode(bytes: &[u8]) -> Result<(Option<PlaneFrame>, Vec<Stroke>, u64), String> {
-    if bytes.len() < HEADER_LEN as usize + 4 + 4 {
-        return Err("truncated header".into());
-    }
-    let (body, crc_bytes) = bytes.split_at(bytes.len() - 4);
-    let stored_crc = u32::from_le_bytes(crc_bytes.try_into().unwrap());
-    if crc32(body) != stored_crc {
-        return Err("crc mismatch".into());
-    }
-    let mut r = Reader::new(body);
-    if r.u32()? != MAGIC {
-        return Err("bad magic".into());
-    }
-    let version = r.u16()?;
-    if !(1..=VERSION).contains(&version) {
-        return Err(format!("unsupported version {version}"));
-    }
-    let header_len = r.u16()? as usize;
-    let created = r.u64()?;
-    let has_frame = r.u8()? != 0;
-    let _reserved = r.bytes(3)?;
-    if header_len < HEADER_LEN as usize {
-        return Err("bad header_len".into());
-    }
-    // Skip forward-compatible header extension bytes.
-    r.skip(header_len - HEADER_LEN as usize)?;
-
-    let frame = if has_frame {
-        let origin = r.v3()?;
-        let u = r.v3()?;
-        let v = r.v3()?;
-        let normal = u.cross(v).normalized();
-        if normal.len() < 0.5 {
-            return Err("degenerate canvas frame".into());
-        }
-        Some(PlaneFrame {
-            origin,
-            u: u.normalized(),
-            v,
-            normal,
-        })
-    } else {
-        None
-    };
-
-    let stroke_count = r.u32()? as usize;
-    if stroke_count > MAX_STROKES {
-        return Err("stroke_count too large".into());
-    }
-    let mut strokes = Vec::with_capacity(stroke_count.min(1024));
-    for _ in 0..stroke_count {
-        let palette_index = r.u8()?;
-        // Pre-v3 this byte was reserved (written as 0).
-        let raw_flags = r.u8()?;
-        let flags = if version >= 3 { raw_flags } else { 0 };
-        let _reserved = r.bytes(2)?;
-        let dab_count = r.u32()? as usize;
-        if dab_count > MAX_DABS_PER_STROKE {
-            return Err("dab_count too large".into());
-        }
-        // Bounds-check the whole dab block before allocating.
-        let dab_bytes: usize = if version >= 2 { 36 } else { 16 };
-        r.require(dab_count.checked_mul(dab_bytes).ok_or("dab block overflow")?)?;
-        let mut dabs = Vec::with_capacity(dab_count.min(65536));
-        for _ in 0..dab_count {
-            let uv = Vec2::new(r.f32()?, r.f32()?);
-            let dab = if version >= 2 {
-                Dab {
-                    uv,
-                    radius_major: r.f32()?.clamp(0.0, 10.0),
-                    radius_minor: r.f32()?.clamp(0.0, 10.0),
-                    rotation: r.f32()?,
-                    gradient: Vec2::new(r.f32()?, r.f32()?),
-                    opacity: r.f32()?.clamp(0.0, 1.0),
-                    softness: r.f32()?.clamp(0.0, 1.0),
-                }
-            } else {
-                // v1: a soft disc — maps to a circle in the v2 model.
-                let radius = r.f32()?.clamp(0.0, 10.0);
-                let opacity = r.f32()?.clamp(0.0, 1.0);
-                Dab::circle(uv, radius, opacity, V1_SOFTNESS)
-            };
-            if !uv.x.is_finite()
-                || !uv.y.is_finite()
-                || !dab.radius_major.is_finite()
-                || !dab.radius_minor.is_finite()
-                || !dab.rotation.is_finite()
-                || !dab.gradient.x.is_finite()
-                || !dab.gradient.y.is_finite()
-            {
-                return Err("non-finite dab".into());
-            }
-            dabs.push(dab);
-        }
-        // Drips exist only in v2+; v1 strokes never saturated (model had no
-        // oversaturation tracking at all).
-        let mut drips = Vec::new();
-        if version >= 2 {
-            let drip_count = r.u32()? as usize;
-            if drip_count > MAX_DRIPS_PER_STROKE {
-                return Err("drip_count too large".into());
-            }
-            r.require(drip_count.checked_mul(20).ok_or("drip block overflow")?)?;
-            drips.reserve(drip_count.min(65536));
-            for _ in 0..drip_count {
-                let uv = Vec2::new(r.f32()?, r.f32()?);
-                let len = r.f32()?;
-                let width = r.f32()?;
-                let opacity = r.f32()?;
-                if !uv.x.is_finite()
-                    || !uv.y.is_finite()
-                    || !len.is_finite()
-                    || !width.is_finite()
-                {
-                    return Err("non-finite drip".into());
-                }
-                drips.push(Drip {
-                    uv,
-                    len: len.clamp(0.0, 10.0),
-                    width: width.clamp(0.0, 1.0),
-                    opacity: opacity.clamp(0.0, 1.0),
-                });
-            }
-        }
-        let timing = if flags & STROKE_HAS_TIMING != 0 {
-            let start_ms = r.u32()?;
-            let dab_ms = read_offsets(&mut r, dabs.len())?;
-            let drip_ms = read_offsets(&mut r, drips.len())?;
-            Some(StrokeTiming {
-                start_ms,
-                dab_ms,
-                drip_ms,
-            })
-        } else {
-            None
-        };
-        strokes.push(Stroke {
-            palette_index,
-            dabs,
-            drips,
-            timing,
-        });
-    }
-    Ok((frame, strokes, created))
+pub(crate) fn corrupt(reason: &str) -> CoreError {
+    CoreError::CorruptData(reason.to_owned())
 }
+type Result<T> = std::result::Result<T, CoreError>;
 
-/// `n` non-decreasing u32 time offsets.
-fn read_offsets(r: &mut Reader, n: usize) -> Result<Vec<u32>, String> {
-    r.require(n.checked_mul(4).ok_or("timing block overflow")?)?;
-    let mut out = Vec::with_capacity(n);
-    let mut prev = 0u32;
-    for _ in 0..n {
-        let t = r.u32()?;
-        if t < prev {
-            return Err("timing offsets out of order".into());
-        }
-        prev = t;
-        out.push(t);
-    }
-    Ok(out)
+pub(crate) struct Reader<'a> {
+    data: &'a [u8],
+    pos: u32,
 }
-
-fn push_f32(out: &mut Vec<u8>, v: f32) {
-    out.extend_from_slice(&v.to_le_bytes());
-}
-fn push_u32(out: &mut Vec<u8>, v: u32) {
-    out.extend_from_slice(&v.to_le_bytes());
-}
-fn push_v3(out: &mut Vec<u8>, v: Vec3) {
-    push_f32(out, v.x);
-    push_f32(out, v.y);
-    push_f32(out, v.z);
-}
-
-struct Reader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
     }
-    fn require(&self, n: usize) -> Result<(), String> {
-        if self.pos + n > self.bytes.len() {
-            Err("unexpected end of data".into())
-        } else {
-            Ok(())
-        }
+    fn limit(&self) -> u32 {
+        self.data.len() as u32
     }
-    fn skip(&mut self, n: usize) -> Result<(), String> {
-        self.require(n)?;
-        self.pos += n;
-        Ok(())
+    pub fn remaining(&self) -> u32 {
+        self.limit() - self.pos
     }
-    fn bytes(&mut self, n: usize) -> Result<&'a [u8], String> {
-        self.require(n)?;
-        let s = &self.bytes[self.pos..self.pos + n];
-        self.pos += n;
-        Ok(s)
+    pub fn require(&self, count: u32, stride: u32) -> Result<u32> {
+        checked_block_len(count, stride, self.remaining()).ok_or_else(|| corrupt("block length"))
     }
-    fn u8(&mut self) -> Result<u8, String> {
+    pub fn bytes(&mut self, len: u32) -> Result<&'a [u8]> {
+        let end =
+            take_end(self.pos, len, self.limit()).ok_or_else(|| corrupt("truncated block"))?;
+        let bytes = &self.data[self.pos as usize..end as usize];
+        self.pos = end;
+        Ok(bytes)
+    }
+    pub fn u8(&mut self) -> Result<u8> {
         Ok(self.bytes(1)?[0])
     }
-    fn u16(&mut self) -> Result<u16, String> {
+    pub fn u16(&mut self) -> Result<u16> {
         Ok(u16::from_le_bytes(self.bytes(2)?.try_into().unwrap()))
     }
-    fn u32(&mut self) -> Result<u32, String> {
+    pub fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
     }
-    fn u64(&mut self) -> Result<u64, String> {
+    pub fn u64(&mut self) -> Result<u64> {
         Ok(u64::from_le_bytes(self.bytes(8)?.try_into().unwrap()))
     }
-    fn f32(&mut self) -> Result<f32, String> {
-        Ok(f32::from_le_bytes(self.bytes(4)?.try_into().unwrap()))
+    pub fn f32(&mut self) -> Result<f32> {
+        Ok(f32::from_bits(self.u32()?))
     }
-    fn v3(&mut self) -> Result<Vec3, String> {
-        Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
+    fn chunk(&mut self, tag: u8) -> Result<Self> {
+        if self.u8()? != tag {
+            return Err(corrupt("chunk order"));
+        }
+        let len = self.u32()?;
+        Ok(Self::new(self.bytes(len)?))
+    }
+    fn finish(self) -> Result<()> {
+        if self.remaining() == 0 {
+            Ok(())
+        } else {
+            Err(corrupt("trailing bytes"))
+        }
     }
 }
-
-/// CRC-32 (IEEE 802.3) — small table generated at compile time so we don't
-/// need a dependency.
+pub fn valid_title(s: &str) -> bool {
+    s.len() <= 256 && !s.bytes().any(|c| c < 32 || c == 127)
+}
+pub fn valid_mark(m: &MarkF) -> bool {
+    let width = 1..=4096;
+    let shape = match m.kind {
+        MarkKindF::Dab => {
+            width.contains(&m.side_mm) && width.contains(&m.up_mm) && width.contains(&m.down_mm)
+        }
+        MarkKindF::Drip => {
+            (1..=4).contains(&m.side_mm)
+                && m.up_mm == 0
+                && (1..=70).contains(&m.down_mm)
+                && m.softness_bps == 0
+        }
+        MarkKindF::Mist => (m.side_mm, m.up_mm, m.down_mm, m.softness_bps) == (1, 1, 1, 0),
+    };
+    shape
+        && m.flow_bps <= 10000
+        && m.softness_bps <= 10000
+        && m.u_m.abs() <= 1000.
+        && m.v_m.abs() <= 1000.
+}
+fn read_mark(r: &mut Reader) -> Result<MarkF> {
+    let kind = match r.u8()? {
+        0 => MarkKindF::Dab,
+        1 => MarkKindF::Drip,
+        2 => MarkKindF::Mist,
+        _ => return Err(corrupt("mark kind")),
+    };
+    let m = MarkF {
+        kind,
+        offset_ms: r.u32()?,
+        u_m: r.f32()?,
+        v_m: r.f32()?,
+        side_mm: r.u16()?,
+        up_mm: r.u16()?,
+        down_mm: r.u16()?,
+        flow_bps: r.u16()?,
+        softness_bps: r.u16()?,
+    };
+    if !valid_mark(&m)
+        || [m.u_m, m.v_m]
+            .iter()
+            .any(|v| v.to_bits() == (-0.0f32).to_bits())
+    {
+        return Err(corrupt("mark shape/coordinate"));
+    }
+    Ok(m)
+}
+pub fn decode(bytes: &[u8]) -> Result<Drawing> {
+    if !(16..=FILE_LIMIT).contains(&bytes.len()) {
+        return Err(corrupt("file length"));
+    }
+    let (body, checksum) = bytes.split_at(bytes.len() - 4);
+    let mut r = Reader::new(body);
+    if r.bytes(4)? != MAGIC {
+        return Err(corrupt("magic"));
+    }
+    let schema = r.u8()?;
+    if r.u8()? != 0xa5 {
+        return Err(corrupt("container"));
+    }
+    if schema != 1 {
+        return Err(CoreError::UnsupportedSchema);
+    }
+    if r.u16()? != 0 || r.u32()? != r.remaining() {
+        return Err(corrupt("header length"));
+    }
+    if crc32(body).to_le_bytes() != checksum {
+        return Err(corrupt("CRC"));
+    }
+    let mut layers = r.chunk(1)?;
+    let mut finishes = r.chunk(2)?;
+    let mut meta = r.chunk(3)?;
+    r.finish()?;
+    let created_at_ms = meta.u64()?;
+    let canvas_ms = meta.u32()?;
+    let n = meta.u16()?;
+    let title = std::str::from_utf8(meta.bytes(n.into())?).map_err(|_| corrupt("UTF-8"))?;
+    if !valid_title(title) {
+        return Err(corrupt("title"));
+    }
+    meta.finish()?;
+    let mut doc = Drawing {
+        created_at_ms,
+        canvas_ms,
+        title: title.to_string(),
+        ..Drawing::default()
+    };
+    let count = layers.u8()? as usize;
+    if count > MAX_LAYERS {
+        return Err(corrupt("layer count"));
+    }
+    layers.require(count as u32, 8)?;
+    let mut used = [false; 6];
+    let mut strokes = Vec::new();
+    let mut mark_total = 0usize;
+    for _ in 0..count {
+        let id = LayerId::try_from(u32::from(layers.u8()?)).map_err(|_| corrupt("layer id"))?;
+        if doc.layers.iter().any(|l| l.id == id) {
+            return Err(corrupt("duplicate layer"));
+        }
+        let role = *RoleF::ALL
+            .get(layers.u8()? as usize)
+            .ok_or_else(|| corrupt("role"))?;
+        let visible = match layers.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(corrupt("visibility")),
+        };
+        let finish = *FinishF::ALL
+            .get(layers.u8()? as usize)
+            .ok_or_else(|| corrupt("finish"))?;
+        used[finish as usize] = true;
+        doc.layers.push(LayerF {
+            id,
+            role,
+            visible,
+            finish,
+        });
+        let n = layers.u32()?;
+        layers.require(n, 39)?;
+        if n as usize > MAX_STROKES - strokes.len() {
+            return Err(corrupt("stroke count"));
+        }
+        let mut prev = None;
+        for _ in 0..n {
+            let ordinal = layers.u32()?;
+            if prev.is_some_and(|p| ordinal <= p) {
+                return Err(corrupt("layer ordinal order"));
+            }
+            prev = Some(ordinal);
+            let start_ms = layers.u32()?;
+            let cap = *SprayCapF::ALL
+                .get(layers.u8()? as usize)
+                .ok_or_else(|| corrupt("cap"))?;
+            let color = ColorF {
+                r: layers.u8()?,
+                g: layers.u8()?,
+                b: layers.u8()?,
+                a: 255,
+            };
+            let count = layers.u32()?;
+            layers.require(count, 23)?;
+            if count == 0 || count as usize > MAX_MARKS - mark_total {
+                return Err(corrupt("mark count"));
+            }
+            mark_total += count as usize;
+            let mut marks = Vec::with_capacity(count as usize);
+            let mut previous = 0;
+            for _ in 0..count {
+                let m = read_mark(&mut layers)?;
+                if m.offset_ms < previous {
+                    return Err(corrupt("mark time"));
+                }
+                previous = m.offset_ms;
+                marks.push(m);
+            }
+            let stroke = StrokeF {
+                layer_id: id,
+                start_ms,
+                cap,
+                color,
+                marks,
+            };
+            if stroke.end() > canvas_ms {
+                return Err(corrupt("canvas clock"));
+            }
+            strokes.push((ordinal, Arc::new(stroke)));
+        }
+    }
+    layers.finish()?;
+    let n = finishes.u8()?;
+    let ids = finishes.bytes(n.into())?;
+    if !ids
+        .iter()
+        .copied()
+        .eq((0_u8..6).filter(|&i| used[i as usize]))
+    {
+        return Err(corrupt("finish set"));
+    }
+    finishes.finish()?;
+    strokes.sort_unstable_by_key(|s| s.0);
+    let mut previous = 0;
+    for (index, (ordinal, stroke)) in strokes.into_iter().enumerate() {
+        if index != ordinal as usize || stroke.start_ms < previous {
+            return Err(corrupt("stroke order"));
+        }
+        previous = stroke.start_ms;
+        doc.strokes.push(stroke);
+    }
+    Ok(doc)
+}
+fn chunk(out: &mut Vec<u8>, tag: u8, value: &[u8]) {
+    out.push(tag);
+    out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    out.extend_from_slice(value);
+}
+pub fn encode(doc: &Drawing) -> Result<Vec<u8>> {
+    if doc.layers.len() > MAX_LAYERS
+        || doc.strokes.len() > MAX_STROKES
+        || doc.mark_count() > MAX_MARKS
+    {
+        return Err(CoreError::CapacityReached);
+    }
+    if !valid_title(&doc.title) {
+        return Err(CoreError::InvalidInput);
+    }
+    let mut used = [false; 6];
+    let mut ids = [false; 256];
+    let mut layers = vec![doc.layers.len() as u8];
+    for l in &doc.layers {
+        let id = l.id.get() as usize;
+        if ids[id] {
+            return Err(CoreError::InvalidInput);
+        }
+        ids[id] = true;
+        used[l.finish as usize] = true;
+        layers.extend_from_slice(&[id as u8, l.role as u8, u8::from(l.visible), l.finish as u8]);
+        let strokes = doc
+            .strokes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.layer_id == l.id);
+        layers.extend_from_slice(&(strokes.clone().count() as u32).to_le_bytes());
+        for (ordinal, s) in strokes {
+            if s.marks.is_empty() || s.color.a != 255 || s.end() > doc.canvas_ms {
+                return Err(CoreError::InvalidInput);
+            }
+            layers.extend_from_slice(&(ordinal as u32).to_le_bytes());
+            layers.extend_from_slice(&s.start_ms.to_le_bytes());
+            layers.extend_from_slice(&[s.cap as u8, s.color.r, s.color.g, s.color.b]);
+            layers.extend_from_slice(&(s.marks.len() as u32).to_le_bytes());
+            let mut previous = 0;
+            for m in &s.marks {
+                if !valid_mark(m) || m.offset_ms < previous {
+                    return Err(CoreError::InvalidInput);
+                }
+                previous = m.offset_ms;
+                layers.push(m.kind as u8);
+                layers.extend_from_slice(&m.offset_ms.to_le_bytes());
+                for v in [m.u_m, m.v_m] {
+                    layers.extend_from_slice(&(if v == 0. { 0.0 } else { v }).to_le_bytes())
+                }
+                for v in [m.side_mm, m.up_mm, m.down_mm, m.flow_bps, m.softness_bps] {
+                    layers.extend_from_slice(&v.to_le_bytes())
+                }
+            }
+        }
+    }
+    if doc.strokes.iter().any(|s| !ids[s.layer_id.get() as usize])
+        || doc
+            .strokes
+            .windows(2)
+            .any(|s| s[0].start_ms > s[1].start_ms)
+    {
+        return Err(CoreError::InvalidInput);
+    }
+    let mut finishes = vec![used.iter().filter(|x| **x).count() as u8];
+    finishes.extend((0..6).filter(|&i| used[i as usize]));
+    let mut meta = doc.created_at_ms.to_le_bytes().to_vec();
+    meta.extend_from_slice(&doc.canvas_ms.to_le_bytes());
+    meta.extend_from_slice(&(doc.title.len() as u16).to_le_bytes());
+    meta.extend_from_slice(doc.title.as_bytes());
+    let payload = 15 + layers.len() + finishes.len() + meta.len();
+    let mut out = Vec::with_capacity(16 + payload);
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&[1, 0xa5, 0, 0]);
+    out.extend_from_slice(&(payload as u32).to_le_bytes());
+    chunk(&mut out, 1, &layers);
+    chunk(&mut out, 2, &finishes);
+    chunk(&mut out, 3, &meta);
+    out.extend_from_slice(&crc32(&out).to_le_bytes());
+    Ok(out)
+}
 const fn crc_table() -> [u32; 256] {
     let mut table = [0u32; 256];
     let mut i = 0;
@@ -349,7 +355,11 @@ const fn crc_table() -> [u32; 256] {
         let mut c = i as u32;
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
             k += 1;
         }
         table[i] = c;
@@ -358,7 +368,7 @@ const fn crc_table() -> [u32; 256] {
     table
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     const TABLE: [u32; 256] = crc_table();
     let mut crc = 0xFFFF_FFFFu32;
     for &b in bytes {
@@ -367,258 +377,105 @@ fn crc32(bytes: &[u8]) -> u32 {
     crc ^ 0xFFFF_FFFF
 }
 
+#[cfg(kani)]
+mod proofs {
+    #[kani::proof]
+    fn codec_bounds() {
+        let (a, b, limit): (u32, u32, u32) = (kani::any(), kani::any(), kani::any());
+        let sum = u64::from(a) + u64::from(b);
+        let product = u64::from(a) * u64::from(b);
+        assert_eq!(
+            super::take_end(a, b, limit),
+            (sum <= u64::from(limit)).then_some(sum as u32)
+        );
+        assert_eq!(
+            super::checked_block_len(a, b, limit),
+            (product <= u64::from(limit)).then_some(product as u32)
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{Plane, Vec3};
-
-    fn sample_canvas() -> Canvas {
-        let mut c = Canvas::new();
-        c.set_frame(PlaneFrame::facing(
-            Plane {
-                point: Vec3::new(0.0, 1.5, 2.0),
-                normal: Vec3::new(0.0, 0.0, -1.0),
-            },
-            Vec3::new(0.0, 1.5, 0.0),
-            Vec3::UP,
-        ));
-        c.commit_stroke(Stroke {
-            palette_index: 3,
-            dabs: vec![
-                Dab {
-                    uv: Vec2::new(0.1, 0.2),
-                    radius_major: 0.08,
-                    radius_minor: 0.05,
-                    rotation: 0.35,
-                    gradient: Vec2::new(-0.94, -0.34),
-                    opacity: 0.8,
-                    softness: 0.4,
-                },
-                Dab::circle(Vec2::new(-0.3, 1.1), 0.12, 0.3, 0.5),
-            ],
-            drips: vec![Drip {
-                uv: Vec2::new(0.11, 0.2),
-                len: 0.2,
-                width: 0.006,
-                opacity: 0.9,
-            }],
-            timing: Some(StrokeTiming {
-                start_ms: 1_250,
-                dab_ms: vec![0, 16],
-                drip_ms: vec![16],
-            }),
-        });
-        c.commit_stroke(Stroke {
-            palette_index: 8,
-            dabs: vec![Dab::circle(Vec2::new(0.0, 0.0), 0.01, 1.0, 0.6)],
-            drips: vec![],
-            timing: None,
-        });
-        c
-    }
-
+    const EMPTY: [u8; 47] = [
+        0x43, 0x58, 0x46, 0x47, 1, 0xa5, 0, 0, 31, 0, 0, 0, 1, 1, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 3,
+        14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0d, 0xe2, 0x07, 0x0a,
+    ];
+    const FINISHES: &[u8] = include_bytes!("../tests/fixtures/six-finishes.gfxc");
     #[test]
-    fn round_trip_byte_exact() {
-        let c = sample_canvas();
-        let bytes = encode(&c, 1_700_000_000);
-        let (frame, strokes, created) = decode(&bytes).unwrap();
-        assert_eq!(created, 1_700_000_000);
-        assert_eq!(strokes, *c.strokes());
-        let f = frame.unwrap();
-        let orig = c.frame().unwrap();
-        assert!((f.origin - orig.origin).len() < 1e-6);
-        assert!((f.u - orig.u).len() < 1e-6);
-        assert!((f.v - orig.v).len() < 1e-6);
-        // Re-encoding the decoded canvas yields identical bytes.
-        let mut c2 = Canvas::new();
-        c2.replace(frame, strokes);
-        assert_eq!(encode(&c2, 1_700_000_000), bytes);
-    }
-
-    #[test]
-    fn decode_rejects_corruption() {
-        let c = sample_canvas();
-        let bytes = encode(&c, 0);
-        // Truncated.
-        assert!(decode(&bytes[..bytes.len() - 8]).is_err());
-        // Bit-flip breaks the CRC.
-        let mut bad = bytes.clone();
-        bad[30] ^= 0xFF;
-        assert!(decode(&bad).is_err());
-        // Bad magic.
-        let mut bad = bytes;
-        bad[0] = b'X';
-        assert!(decode(&bad).is_err());
-    }
-
-    /// Hand-rolled v1 bytes (4-float dabs, no drip section) matching the old
-    /// wire format — proves saved v1 works still load.
-    fn encode_v1(dabs: &[(f32, f32, f32, f32)]) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&MAGIC.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes()); // version = 1
-        out.extend_from_slice(&HEADER_LEN.to_le_bytes());
-        out.extend_from_slice(&1_700_000_000u64.to_le_bytes());
-        out.push(0u8); // has_frame = false
-        out.extend_from_slice(&[0; 3]);
-        out.extend_from_slice(&1u32.to_le_bytes()); // stroke_count
-        out.push(2u8); // palette_index
-        out.extend_from_slice(&[0; 3]);
-        out.extend_from_slice(&(dabs.len() as u32).to_le_bytes());
-        for &(u, v, r, o) in dabs {
-            for f in [u, v, r, o] {
-                out.extend_from_slice(&f.to_le_bytes());
+    fn independent_wire_golden() {
+        assert_eq!(encode(&Drawing::default()).unwrap(), EMPTY);
+        let doc = decode(FINISHES).unwrap();
+        assert_eq!(doc.title, "六つの塗膜");
+        assert_eq!(doc.created_at_ms, 1234567890123);
+        assert_eq!(doc.strokes[0].layer_id.get(), 6);
+        assert_eq!(doc.mark_count(), 12);
+        for (i, l) in doc.layers.iter().enumerate() {
+            assert_eq!(l.finish as usize, i);
+            assert_eq!(l.role as usize, 5 - i)
+        }
+        assert_eq!(encode(&doc).unwrap(), FINISHES);
+        for data in [&EMPTY[..], FINISHES] {
+            for n in 0..data.len() {
+                assert!(decode(&data[..n]).is_err())
             }
         }
-        let crc = crc32(&out);
-        out.extend_from_slice(&crc.to_le_bytes());
-        out
     }
-
+    fn corrupt_field(data: &[u8], at: usize, replacement: &[u8]) -> Vec<u8> {
+        let mut v = data.to_vec();
+        v[at..at + replacement.len()].copy_from_slice(replacement);
+        let end = v.len() - 4;
+        let crc = crc32(&v[..end]);
+        v[end..].copy_from_slice(&crc.to_le_bytes());
+        v
+    }
     #[test]
-    fn v1_payloads_still_decode() {
-        let bytes = encode_v1(&[(0.1, 0.2, 0.05, 0.8), (-0.3, 1.1, 0.12, 0.3)]);
-        let (frame, strokes, created) = decode(&bytes).unwrap();
-        assert!(frame.is_none());
-        assert_eq!(created, 1_700_000_000);
-        assert_eq!(strokes.len(), 1);
-        let s = &strokes[0];
-        assert_eq!(s.palette_index, 2);
-        assert_eq!(s.dabs.len(), 2);
-        // v1 disc -> v2 circle: major == minor == old radius.
-        let d = &s.dabs[0];
-        assert!((d.radius_major - 0.05).abs() < 1e-7);
-        assert_eq!(d.radius_major, d.radius_minor);
-        assert_eq!(d.rotation, 0.0);
-        assert_eq!(d.gradient, Vec2::new(0.0, 0.0));
-        assert_eq!(d.softness, V1_SOFTNESS);
-        assert!(s.drips.is_empty());
-    }
-
-    /// Hand-rolled v2 bytes (9-float dabs, drip section, reserved stroke
-    /// bytes, no timing) written independently of `encode`.
-    fn encode_v2() -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&MAGIC.to_le_bytes());
-        out.extend_from_slice(&2u16.to_le_bytes()); // version = 2
-        out.extend_from_slice(&HEADER_LEN.to_le_bytes());
-        out.extend_from_slice(&1_731_600_000u64.to_le_bytes());
-        out.push(0u8); // has_frame = false
-        out.extend_from_slice(&[0; 3]);
-        out.extend_from_slice(&2u32.to_le_bytes()); // stroke_count
-        for (palette, u) in [(4u8, 0.1f32), (9u8, -0.2f32)] {
-            out.push(palette);
-            out.extend_from_slice(&[0; 3]);
-            out.extend_from_slice(&2u32.to_le_bytes()); // dab_count
-            for k in 0..2 {
-                let dab = [u + k as f32 * 0.01, 0.5, 0.04, 0.03, 0.2, 0.0, 1.0, 0.7, 0.3];
-                for f in dab {
-                    out.extend_from_slice(&f.to_le_bytes());
-                }
-            }
-            out.extend_from_slice(&1u32.to_le_bytes()); // drip_count
-            for f in [u, 0.5, 0.12, 0.006, 0.8] {
-                out.extend_from_slice(&f.to_le_bytes());
-            }
+    fn valid_crc_cannot_hide_invalid_wire_fields() {
+        let mark = 42;
+        for x in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0, 1000.1] {
+            assert!(decode(&corrupt_field(FINISHES, mark + 5, &x.to_le_bytes())).is_err());
         }
-        let crc = crc32(&out);
-        out.extend_from_slice(&crc.to_le_bytes());
-        out
-    }
-
-    #[test]
-    fn v2_payloads_still_decode_untimed() {
-        let (frame, strokes, created) = decode(&encode_v2()).unwrap();
-        assert!(frame.is_none());
-        assert_eq!(created, 1_731_600_000);
-        assert_eq!(strokes.len(), 2);
-        assert_eq!(strokes[0].palette_index, 4);
-        assert_eq!(strokes[1].palette_index, 9);
-        for s in &strokes {
-            assert_eq!(s.dabs.len(), 2);
-            assert_eq!(s.drips.len(), 1);
-            assert!(s.timing.is_none());
+        for (i, bytes) in [
+            (17, &[33][..]),
+            (18, &[0]),
+            (20, &[2]),
+            (21, &[6]),
+            (22, &u32::MAX.to_le_bytes()),
+            (26, &0_u32.to_le_bytes()),
+            (30, &111_u32.to_le_bytes()),
+            (34, &[5]),
+            (38, &0_u32.to_le_bytes()),
+            (38, &u32::MAX.to_le_bytes()),
+            (mark + 1, &11_u32.to_le_bytes()),
+            (mark + 13, &0_u16.to_le_bytes()),
+            (mark + 19, &10001_u16.to_le_bytes()),
+        ] {
+            assert!(
+                decode(&corrupt_field(FINISHES, i, bytes)).is_err(),
+                "offset {i}"
+            );
         }
-        let d = strokes[0].dabs[1];
-        assert!((d.uv.x - 0.11).abs() < 1e-6);
-        assert_eq!(d.radius_major, 0.04);
-        assert_eq!(d.radius_minor, 0.03);
-        assert_eq!(d.gradient, Vec2::new(0.0, 1.0));
-        assert_eq!(d.softness, 0.3);
-        assert_eq!(strokes[1].drips[0].len, 0.12);
-        // Re-saving a v2 work upgrades it to v3 without inventing timing.
-        let mut c = Canvas::new();
-        c.replace(None, strokes.clone());
-        let v3 = encode(&c, created);
-        assert_eq!(u16::from_le_bytes([v3[4], v3[5]]), VERSION);
-        let (_, again, _) = decode(&v3).unwrap();
-        assert_eq!(again, strokes);
+        let mut bad = EMPTY;
+        bad[4] = 9;
+        assert_eq!(decode(&bad), Err(CoreError::UnsupportedSchema));
+        bad[5] = 0;
+        assert!(matches!(decode(&bad), Err(CoreError::CorruptData(_))));
+        assert!(decode(&corrupt_field(&EMPTY, 12, &[2])).is_err());
+        assert!(decode(&corrupt_field(&EMPTY, 18, &[1])).is_err());
     }
-
     #[test]
-    fn v3_timing_round_trips() {
-        let c = sample_canvas();
-        let (_, strokes, _) = decode(&encode(&c, 7)).unwrap();
-        let t = strokes[0].timing.as_ref().unwrap();
-        assert_eq!(t.start_ms, 1_250);
-        assert_eq!(t.dab_ms, vec![0, 16]);
-        assert_eq!(t.drip_ms, vec![16]);
-        assert_eq!(t.end_ms(), 1_266);
-        assert!(strokes[1].timing.is_none());
-    }
-
-    /// Re-CRC a tampered body so the decoder reaches the semantic checks.
-    fn with_fixed_crc(mut bytes: Vec<u8>) -> Vec<u8> {
-        let n = bytes.len() - 4;
-        let crc = crc32(&bytes[..n]);
-        bytes[n..].copy_from_slice(&crc.to_le_bytes());
-        bytes
-    }
-
-    #[test]
-    fn v3_rejects_out_of_order_or_truncated_timing() {
-        let mut c = Canvas::new();
-        c.commit_stroke(Stroke {
-            palette_index: 0,
-            dabs: vec![Dab::circle(Vec2::new(0.0, 0.0), 0.02, 1.0, 0.5); 2],
-            drips: vec![],
-            timing: Some(StrokeTiming {
-                start_ms: 0,
-                dab_ms: vec![10, 20],
-                drip_ms: vec![],
-            }),
-        });
-        let bytes = encode(&c, 0);
-        assert!(decode(&bytes).is_ok());
-        // Body ends with dab offsets [10, 20]; swap them to [20, 10].
-        let n = bytes.len() - 4;
-        let mut bad = bytes.clone();
-        bad[n - 8..n - 4].copy_from_slice(&20u32.to_le_bytes());
-        bad[n - 4..n].copy_from_slice(&10u32.to_le_bytes());
+    fn writer_canonicalizes_zero_and_rejects_non_finite() {
+        let mut d = decode(FINISHES).unwrap();
+        let m = &mut Arc::make_mut(&mut d.strokes[0]).marks[0];
+        m.u_m = -0.;
         assert_eq!(
-            decode(&with_fixed_crc(bad)).unwrap_err(),
-            "timing offsets out of order"
+            decode(&encode(&d).unwrap()).unwrap().strokes[0].marks[0]
+                .u_m
+                .to_bits(),
+            0
         );
-        // Timing flag set but the block is missing.
-        let mut cut = bytes[..n - 12].to_vec();
-        cut.extend_from_slice(&[0; 4]);
-        assert!(decode(&with_fixed_crc(cut)).is_err());
-    }
-
-    #[test]
-    fn v2_ignores_stroke_flag_byte() {
-        // A v2 writer always left the byte reserved; even if it is nonzero,
-        // v2 data must not be read as having a timing block.
-        let mut bytes = encode_v2();
-        let first_stroke = HEADER_LEN as usize + 4;
-        bytes[first_stroke + 1] = STROKE_HAS_TIMING;
-        let (_, strokes, _) = decode(&with_fixed_crc(bytes)).unwrap();
-        assert!(strokes.iter().all(|s| s.timing.is_none()));
-    }
-
-    #[test]
-    fn crc32_known_vector() {
-        // IEEE CRC-32 of "123456789" is 0xCBF43926.
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        Arc::make_mut(&mut d.strokes[0]).marks[0].u_m = f32::NAN;
+        assert!(encode(&d).is_err());
     }
 }

@@ -1,6 +1,9 @@
 //! UniFFI boundary types. Everything crossing into Swift is a plain record or
 //! enum defined here; the internal math types convert to/from these.
 
+pub use crate::id::{CollectorId, CreatorId, DropId, LayerId, RewardId, SpotId, WorkId};
+use crate::work::WallMaterialF;
+
 /// 2D vector (meters in wall-local space unless noted otherwise).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct Vec2F {
@@ -70,17 +73,17 @@ pub enum BrushPresetF {
     Soft,
 }
 
-/// Real-mode spray cap (stable identifier), widest first.
+/// Street caps in canonical wire order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum SprayCapF {
-    Fat,
-    Standard,
+    NYFat,
+    AstroFat,
     Skinny,
     Needle,
+    Calligraphy,
 }
 
-/// Spray paint color (stable identifier). Saved strokes store the palette
-/// index, not this id; the core maps between them.
+/// Palette selection. Saved strokes carry the resolved straight sRGB color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum SprayColorF {
     White,
@@ -118,8 +121,23 @@ pub struct FrameInputF {
     /// True while the user holds the spray button.
     pub spraying: bool,
     /// Frame delta time, seconds. Drives hand-speed thinning, dwell
-    /// stamping and can-shake decay. 0 is treated as ~1/60 s.
+    /// sampling and can agitation. Zero leaves the canvas clock unchanged.
     pub dt_seconds: f32,
+    pub pressure_bps: u16,
+    pub tilt_mdeg: i32,
+    pub material: WallMaterialF,
+    pub cap: SprayCapF,
+    pub finish: FinishF,
+    pub layer_id: LayerId,
+    pub ambient_lux: Option<u32>,
+    pub sun_elevation_mdeg: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct FlareConeF {
+    pub side_mm: u16,
+    pub up_mm: u16,
+    pub down_mm: u16,
 }
 
 /// What the engine decided during one tick.
@@ -145,6 +163,19 @@ pub struct FrameOutputF {
     pub stroke_active: bool,
     /// Core spray truth for haptics/UI, every frame.
     pub spray: SprayStateF,
+    pub frame_id: u64,
+    pub canvas_ms: u32,
+    pub base_revision: u64,
+    pub reset_surface: bool,
+    pub selected_layer_id: Option<LayerId>,
+    pub flare_cone: Option<FlareConeF>,
+    pub material: WallMaterialF,
+    pub revision: u64,
+    pub view: Option<WallViewF>,
+    pub layers: Vec<LayerF>,
+    pub patches: Vec<DirtyPatchF>,
+    pub audio: AudioSensoryF,
+    pub lighting: LightingMixF,
 }
 
 /// What the spray engine is doing this frame — the shell drives haptics
@@ -163,53 +194,37 @@ pub struct SprayStateF {
     pub shake_level: f32,
 }
 
-/// One spray stamp (v2): an ellipse at (u, v) in wall-local meters with a
-/// density gradient toward the near side.
-#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
-pub struct DabF {
-    pub u: f32,
-    pub v: f32,
-    /// Ellipse semi-axes, meters. `radius_major_m` lies along the spray tilt.
-    pub radius_major_m: f32,
-    pub radius_minor_m: f32,
-    /// Major-axis angle in wall-local radians.
-    pub rotation_rad: f32,
-    /// Unit vector toward the denser (near) side, wall-local.
-    /// (0, 0) when the dab has no directional density falloff.
-    pub gradient_u: f32,
-    pub gradient_v: f32,
-    /// 0..1 per-dab alpha before color application.
-    pub opacity: f32,
-    /// Edge softness 0..1 (0 = crisp, 1 = very soft halo).
-    pub softness: f32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum MarkKindF {
+    Dab,
+    Drip,
+    Mist,
 }
-
-/// A drip streak running down the wall from (u, v) along -v.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
-pub struct DripF {
-    pub u: f32,
-    pub v: f32,
-    /// Run length downward, meters.
-    pub len_m: f32,
-    /// Streak width, meters.
-    pub width_m: f32,
-    pub opacity: f32,
+pub struct MarkF {
+    pub kind: MarkKindF,
+    pub offset_ms: u32,
+    pub u_m: f32,
+    pub v_m: f32,
+    pub side_mm: u16,
+    pub up_mm: u16,
+    pub down_mm: u16,
+    pub flow_bps: u16,
+    pub softness_bps: u16,
 }
-
-/// A continuous stroke in one color.
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct StrokeF {
-    pub palette_index: u8,
+    pub layer_id: LayerId,
+    pub start_ms: u32,
+    pub cap: SprayCapF,
     pub color: ColorF,
-    pub dabs: Vec<DabF>,
-    /// Drip streaks spawned by this stroke's oversaturation.
-    pub drips: Vec<DripF>,
+    pub marks: Vec<MarkF>,
 }
 
 /// Orthonormal frame the canvas coordinates live in. Strokes are stored
-/// relative to this frame so a saved work can be re-anchored later (phase 2+)
+/// relative to this frame so a saved work can be re-anchored later
 /// by supplying a new world pose for the same wall.
-#[derive(Clone, Copy, Debug, uniffi::Record)]
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct CanvasFrameF {
     pub origin: Vec3F,
     pub axis_u: Vec3F,
@@ -255,19 +270,152 @@ pub struct SprayColorValueF {
 }
 
 /// Engine errors surfaced across the FFI.
-#[derive(Debug, uniffi::Error)]
+#[derive(Debug, PartialEq, Eq, uniffi::Error)]
 pub enum CoreError {
     CorruptData(String),
     NoWallLocked,
+    UnsupportedSchema,
+    InvalidInput,
+    InvalidCoordinate,
+    CapacityReached,
+    Conflict,
+    NotEntitled,
 }
 
 impl std::fmt::Display for CoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CoreError::CorruptData(msg) => write!(f, "canvas data is corrupt: {msg}"),
-            CoreError::NoWallLocked => write!(f, "no wall is locked"),
+            other => write!(f, "{other:?}"),
         }
     }
 }
 
 impl std::error::Error for CoreError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FinishF {
+    Matte,
+    Chrome,
+    Gloss,
+    NeonLuminous,
+    UvNight,
+    Plasma,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RoleF {
+    Base,
+    Fill,
+    Outline,
+    Highlight,
+    Tag,
+    Accent,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LayerF {
+    pub id: LayerId,
+    pub role: RoleF,
+    pub finish: FinishF,
+    pub visible: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct WallViewF {
+    pub frame: CanvasFrameF,
+    pub min_u_m: f32,
+    pub min_v_m: f32,
+    pub width_m: f32,
+    pub height_m: f32,
+    pub width_px: u32,
+    pub height_px: u32,
+}
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DirtyPatchF {
+    pub layer_id: LayerId,
+    pub revision: u64,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub color_rgba: Vec<u8>,
+    pub surface_rgba: Vec<u8>,
+}
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CanvasSurfaceF {
+    pub revision: u64,
+    pub view: Option<WallViewF>,
+    pub layers: Vec<LayerF>,
+    pub patches: Vec<DirtyPatchF>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct AudioSensoryF {
+    pub frame_id: u64,
+    pub canvas_ms: u32,
+    pub rattle_bps: u16,
+    pub hiss_bps: u16,
+    pub pitch_hz: u16,
+    pub haptic_bps: u16,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LightingMixF {
+    pub ambient_bps: u16,
+    pub bloom_bps: u16,
+    pub uv_bps: u16,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct WallFreshnessF {
+    pub age_hours: u32,
+    pub heat_bps: u16,
+    pub opacity_bps: u16,
+}
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct WallReplayFrameF {
+    pub work_id: WorkId,
+    pub t_ms: u32,
+    pub duration_ms: u32,
+    pub canvas_ms: u32,
+    pub view: Option<WallViewF>,
+    pub layers: Vec<LayerF>,
+    pub patches: Vec<DirtyPatchF>,
+    pub reset_surface: bool,
+    pub complete: bool,
+}
+
+impl FinishF {
+    pub const ALL: [Self; 6] = [
+        Self::Matte,
+        Self::Chrome,
+        Self::Gloss,
+        Self::NeonLuminous,
+        Self::UvNight,
+        Self::Plasma,
+    ];
+    pub fn material(self) -> [u8; 3] {
+        match self {
+            Self::Matte => [0, 0, 0],
+            Self::Chrome => [255, 0, 0],
+            Self::Gloss => [128, 0, 0],
+            Self::NeonLuminous => [0, 200, 0],
+            Self::UvNight => [0, 255, 255],
+            Self::Plasma => [32, 255, 0],
+        }
+    }
+}
+impl SprayCapF {
+    pub const ALL: [Self; 5] = [
+        Self::NYFat,
+        Self::AstroFat,
+        Self::Skinny,
+        Self::Needle,
+        Self::Calligraphy,
+    ];
+}
+impl RoleF {
+    pub const ALL: [Self; 6] = [
+        Self::Base,
+        Self::Fill,
+        Self::Outline,
+        Self::Highlight,
+        Self::Tag,
+        Self::Accent,
+    ];
+}

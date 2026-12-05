@@ -20,12 +20,16 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>壁にグラフィティを描くためにカメラとARを使用します。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>共有メニューから撮影した写真やタイムラプス動画を写真ライブラリに保存するために使用します。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>作品を保存した場所にマップでピンを立て、スポットへのルート案内に使用します。</string>
+	<string>近くの壁の表示と、現地での WALL DROP 獲得の判定に使用します。</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>WALL DROP の近接通知を購読したとき、バックグラウンドでも近くの開催地点を端末内で照合します。</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiredDeviceCapabilities</key>
