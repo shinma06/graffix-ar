@@ -38,7 +38,7 @@ xcodebuild build -project Graffix-AR.xcodeproj -scheme Graffix-AR \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
 ```
 
-Commit `Graffix-AR/Generated/graffix_core.swift` byte-for-byte as generated, including trailing whitespace. When bumping UniFFI regenerate inside `core/` as the build script does. The iOS 27 Simulator runs unit tests and ten UI tests covering Street, Spray, Map and Feed & Profile, including on-site claims, locker equipment, imported works, scene pixels, timelapse export and a deterministic Reel share destination. Device acceptance covers ARKit vertical planes, LiDAR, outdoor geotracking, physical sound and haptics.
+Commit `Graffix-AR/Generated/graffix_core.swift` byte-for-byte as generated, including trailing whitespace. When bumping UniFFI regenerate inside `core/` as the build script does. The iOS 27 Simulator runs unit tests and twelve UI tests covering Street, Spray, Map and Feed & Profile, including on-site claims, locker equipment, imported works, scene pixels, timelapse export and a deterministic Reel share destination. Device acceptance covers ARKit vertical planes, LiDAR, outdoor geotracking, physical sound and haptics.
 
 ## Entire Trails and credentials
 

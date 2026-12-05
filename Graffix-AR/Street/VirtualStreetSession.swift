@@ -98,7 +98,7 @@ extension Engine {
 }
 
 /// 入力、層選択、tick、保存を同じ直列 executor で扱う。
-private actor VirtualWall {
+actor VirtualWall {
     let engine = Engine()
     private var locked = false
     private var appliedInk: VirtualInk?
@@ -243,14 +243,15 @@ final class VirtualStreetSession {
             input.aim(at: touch.point, in: touch.rect)
             result.append((touch.time, input))
             // UIKit の位置が動いた区間は、次の観測まで Core に補間させる。
-            // 同じ位置での押下・静止を観測した場合だけ、フレーム時計で塗りを足す。
+            // 最初の押下と同じ位置での再観測は、そのフレームから静止噴射を許可する。
             holding = touch.pressed && (lastTouch?.pressed != true || lastTouch?.point == touch.point)
             lastTouch = touch
         }
         touches.removeFirst(ready.count)
         // 指が止まったら最後の点で噴射を続ける。移動中はタッチの時刻だけで進める。
         if let lastTouch, lastTouch.pressed {
-            if holding && touches.isEmpty && result.isEmpty {
+            // 静止した指の位置は UIKit から再配送されない。短い移動配送の空白を超えてから噴射を再開する。
+            if touches.isEmpty && result.isEmpty && (holding || now - lastTouch.time >= .milliseconds(150)) {
                 var input = can
                 input.spraying = true
                 input.aim(at: lastTouch.point, in: lastTouch.rect)

@@ -1447,6 +1447,8 @@ public protocol StreetRepositoryProtocol: AnyObject, Sendable {
     
     func claimDrop(dropId: DropId, collectorId: CollectorId, nowMs: UInt64, fix: LocationFixF?) throws  -> ClaimReceiptF
     
+    func deleteDraft(workId: WorkId) throws 
+    
     func dropDetails(id: DropId) throws  -> WallDropF
     
     func dropStatus(dropId: DropId, collectorId: CollectorId, nowMs: UInt64, fix: LocationFixF?) throws  -> ClaimDecisionF
@@ -1570,6 +1572,15 @@ open func claimDrop(dropId: DropId, collectorId: CollectorId, nowMs: UInt64, fix
         FfiConverterOptionTypeLocationFixF.lower(fix),uniffiCallStatus
     )
 })
+}
+    
+open func deleteDraft(workId: WorkId)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_graffix_core_fn_method_streetrepository_delete_draft(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeWorkId_lower(workId),uniffiCallStatus
+    )
+}
 }
     
 open func dropDetails(id: DropId)throws  -> WallDropF  {
@@ -9647,6 +9658,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_graffix_core_checksum_method_streetrepository_claim_drop() != 56849) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_graffix_core_checksum_method_streetrepository_delete_draft() != 34593) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_graffix_core_checksum_method_streetrepository_drop_details() != 62640) {

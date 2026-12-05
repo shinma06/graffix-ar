@@ -62,6 +62,7 @@ private actor StreetThumbnails {
         if let task = pending[id] { return try await task.value }
         let task = Task {
             let work = try await load()
+            try Task.checkCancellation()
             let raster = try work.renderScene(scene: .init(lighting: .dusk, material: CatalogWall.resolve(id).material, wallColor: nil),
                                               framing: .fitWork, width: 480, height: 270)
             guard let image = UIImage(raster: raster) else { throw CoreError.InvalidInput }
@@ -71,6 +72,11 @@ private actor StreetThumbnails {
         pending[id] = task
         defer { pending[id] = nil }
         return try await task.value
+    }
+
+    func invalidate(_ id: WorkId) {
+        pending[id]?.cancel()
+        images.removeObject(forKey: id as NSString)
     }
 }
 
@@ -98,6 +104,11 @@ private actor StreetCatalog {
     }
 
     func clearLocationCache() { decisions.removeAll() }
+
+    func deleteDraft(_ id: WorkId) throws {
+        try repository.deleteDraft(workId: id)
+        freshness[id] = nil
+    }
 
     // 表示だけを最長2秒キャッシュ。獲得・通知は必ず新しい Rust の取引を実行する。
     func piece(_ ref: PieceReference, fix: LocationFixF?) throws -> StreetPiece {
@@ -233,8 +244,10 @@ final class StreetAppStore {
     private(set) var selectedSpot: StreetSpotDetail?
     private(set) var proximityError: (any Error)?
     @ObservationIgnored private var mapTask: Task<Void, Never>?
+    @ObservationIgnored private var mapRequest = UUID()
     @ObservationIgnored private var selection = UUID()
     @ObservationIgnored private var subscription = UUID()
+    @ObservationIgnored private var changingWorks = Set<WorkId>()
     var followingFeed: [FeedItemF] { (feed.items + feed.followingTail).filter { followed.contains($0.creatorId) } }
     var followingIsComplete: Bool { nextPage == nil || followed.isEmpty || feed.tailCreators == followed }
     var feedContentRevision: UInt64 { feed.contentRevision }
@@ -307,6 +320,10 @@ final class StreetAppStore {
     #endif
 
     private func load() async throws {
+        for id in works.pendingDeletions {
+            let draft = try await removeDraft(id)
+            try works.finishDeletion(draft)
+        }
         location.onLocationChange = { [weak self] in
             guard let self else { return }
             self.mapTask?.cancel()
@@ -401,10 +418,12 @@ final class StreetAppStore {
     }
 
     private func refreshMap() async throws {
+        let request = UUID()
+        mapRequest = request
         let center = location.fix?.position
         let sorted = try await catalog.read { try $0.spots(filter: StreetMapFilter.all.kinds, center: center) }
         try Task.checkCancellation()
-        guard center == location.fix?.position else { return }
+        guard mapRequest == request, center == location.fix?.position else { return }
         spots = sorted
         if let id = selectedSpot?.spot.id, !spots.contains(where: { $0.id == id }) {
             selection = UUID()
@@ -413,7 +432,7 @@ final class StreetAppStore {
         if location.subscribed, let center {
             let regions = try await catalog.regions(center: center, slots: location.availableSlots)
             try Task.checkCancellation()
-            guard center == location.fix?.position else { return }
+            guard mapRequest == request, center == location.fix?.position else { return }
             location.replaceRegions(regions)
         }
     }
@@ -427,7 +446,7 @@ final class StreetAppStore {
             return StreetSpotDetail(spot: spot, creator: try repository.profile(id: spot.creatorId),
                                     drop: try spot.dropId.map { try repository.dropDetails(id: $0) })
         }
-        if selection == request { selectedSpot = detail }
+        if selection == request { selectedSpot = spots.contains { $0.id == id } ? detail : nil }
     }
 
     func openWalkingRoute(to spot: SpotF) -> Bool {
@@ -514,6 +533,8 @@ final class StreetAppStore {
     }
 
     func publish(_ draft: LocalWorkRecord, at spotId: SpotId?) async throws {
+        guard changingWorks.insert(draft.id).inserted else { throw CoreError.Conflict }
+        defer { changingWorks.remove(draft.id) }
         let bytes = try works.canvas(for: draft).bytes
         // 原稿・旧作品の取込を先に完了する。公開索引の失敗は同じ WorkId で再試行できる。
         try await catalog.read {
@@ -524,8 +545,35 @@ final class StreetAppStore {
     }
 
     func unpublish(_ id: WorkId) async throws {
+        guard changingWorks.insert(id).inserted else { throw CoreError.Conflict }
+        defer { changingWorks.remove(id) }
         try await catalog.read { try $0.unpublish(workId: id) }
         try await refresh()
+    }
+
+    func deleteWork(id: WorkId) async throws {
+        guard changingWorks.insert(id).inserted else { throw CoreError.Conflict }
+        defer { changingWorks.remove(id) }
+        let draft = try await removeDraft(id)
+        publishFeed(try await catalog.feed(after: nil))
+        try await refreshMap()
+        try works.finishDeletion(draft)
+    }
+
+    private func removeDraft(_ id: WorkId) async throws -> LocalWorkRecord {
+        guard let draft = works.works.first(where: { $0.id == id }) else { throw CoreError.InvalidInput }
+        try works.beginDeletion(draft)
+        let creator = Self.localCreatorID
+        try await catalog.read { repository in
+            if try repository.profile(id: creator).works.contains(id) {
+                try repository.unpublish(workId: id)
+            }
+        }
+        try works.delete(draft)
+        try await catalog.deleteDraft(id)
+        await thumbnails.invalidate(id)
+        preferences.removeObject(forKey: "street.alignment." + id)
+        return draft
     }
 
     func exportTimelapse(workId: WorkId, scene: SceneConfigF, speed: Float) async throws {

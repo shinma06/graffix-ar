@@ -145,6 +145,7 @@ private actor StudioRenderer {
 struct PieceDetailStudioView: View {
     let store: StreetAppStore
     let piece: StudioPiece
+    @Environment(\.dismiss) private var dismiss
     @State private var studio: PieceStudio?
     @State private var failed = false
     @State private var retry = 0
@@ -164,6 +165,9 @@ struct PieceDetailStudioView: View {
                     Button("再読込") { retry += 1 }.accessibilityIdentifier("workDetail.retry")
                 } else {
                     ProgressView("作品を読み込み中")
+                }
+                if store.works.works.contains(where: { $0.id == piece.id }) {
+                    DeleteWorkButton(store: store, piece: piece, identifier: "workDetail.delete") { dismiss() }
                 }
             }
             .padding(16)
@@ -185,6 +189,40 @@ struct PieceDetailStudioView: View {
     }
 
     private struct Request: Equatable { let id: WorkId; let retry: Int }
+}
+
+struct DeleteWorkButton: View {
+    let store: StreetAppStore
+    let piece: StudioPiece
+    let identifier: String
+    var onDelete: () -> Void = {}
+    @State private var confirming = false
+    @State private var deleting = false
+    @State private var error: String?
+
+    var body: some View {
+        Button(role: .destructive) { confirming = true } label: {
+            Label("作品を削除", systemImage: "trash")
+        }
+        .buttonStyle(StreetControlStyle(tint: StreetTheme.magenta))
+        .accessibilityLabel("「\(piece.title)」を削除")
+        .accessibilityIdentifier(identifier)
+        .disabled(deleting)
+        .alert("「\(piece.title)」を削除しますか？", isPresented: $confirming) {
+            Button("削除する", role: .destructive) {
+                deleting = true
+                Task {
+                    defer { deleting = false }
+                    do { try await store.deleteWork(id: piece.id); onDelete() }
+                    catch { self.error = error.streetMessage }
+                }
+            }.accessibilityIdentifier("work.delete.confirm")
+            Button("キャンセル", role: .cancel) {}.accessibilityIdentifier("work.delete.cancel")
+        } message: {
+            Text("端末の原稿と作品への反応を削除します。公開中の作品は Feed と Map からも消えます。この操作は取り消せません。")
+        }
+        .streetError($error)
+    }
 }
 
 private struct StudioControls: View {

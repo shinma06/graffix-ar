@@ -9,7 +9,7 @@ struct StreetScreen: View {
     @State private var gallery = StreetGallery()
     @State private var shutter = StreetShutter()
     @State private var selection: WorkId?
-    @State private var pendingDrop: WorkId?
+    @State private var pendingTarget: StreetTarget?
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sheet: Panel?
     @State private var alignment = StreetAlignment()
@@ -68,16 +68,16 @@ struct StreetScreen: View {
                 _ = try await store.resolveFeedItem(target.workId)
                 try Task.checkCancellation()
                 sheet = nil
-                pendingDrop = target.openDropSheet ? target.workId : nil
+                pendingTarget = target
                 selection = target.workId
                 alignment = store.alignment(for: target.workId)
-                presentTargetDrop()
+                presentTarget()
             } catch where !Task.isCancelled { message = error.streetMessage }
             catch {}
             if navigation.streetTarget == target { navigation.streetTarget = nil }
         }
-        .onChange(of: gallery.exhibit?.item.workId) { presentTargetDrop() }
-        .onDisappear { shutter.cancel(); gallery.closeReplay() }
+        .onChange(of: gallery.exhibit?.item.workId) { presentTarget() }
+        .onDisappear { pendingTarget = nil; shutter.cancel(); gallery.closeReplay() }
         .onChange(of: item?.workId, initial: true) { _, id in
             shutter.cancel()
             alignment = id.map(store.alignment(for:)) ?? StreetAlignment()
@@ -97,10 +97,13 @@ struct StreetScreen: View {
         .streetError($message)
     }
 
-    private func presentTargetDrop() {
-        guard let id = pendingDrop, gallery.exhibit?.item.workId == id else { return }
-        pendingDrop = nil
-        if gallery.exhibit?.drop != nil { sheet = .drop }
+    private func presentTarget() {
+        guard let target = pendingTarget, gallery.exhibit?.item.workId == target.workId else { return }
+        pendingTarget = nil
+        if target.openDropSheet, gallery.exhibit?.drop != nil { sheet = .drop }
+        if target.startReplay {
+            do { try gallery.startReplay() } catch { message = error.streetMessage }
+        }
     }
 
     private var header: some View {

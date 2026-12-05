@@ -233,12 +233,12 @@ struct StreetExperienceTests {
         let start = ContinuousClock.now
         session.aim(at: CGPoint(x: 20, y: 80), in: rect, time: start)
         _ = session.inputs(through: start)
-        for (millis, x) in [(10, 30), (70, 90), (160, 180)] {
+        for (millis, x, gap) in [(10, 30, 60), (70, 90, 90), (160, 180, 90)] {
             let time = start + .milliseconds(millis)
             session.aim(at: CGPoint(x: x, y: 80), in: rect, time: time)
             let delivered = session.inputs(through: time)
             #expect(delivered.count == 1 && delivered.first?.1.spraying == true)
-            #expect(session.inputs(through: time + .milliseconds(59)).isEmpty)
+            #expect(session.inputs(through: time + .milliseconds(gap - 1)).isEmpty)
         }
         let hold = start + .milliseconds(250)
         session.aim(at: CGPoint(x: 180, y: 80), in: rect, time: hold)
@@ -246,6 +246,49 @@ struct StreetExperienceTests {
         #expect(session.inputs(through: hold + .milliseconds(16)).first?.1.spraying == true)
         session.releaseAim(time: hold + .milliseconds(32))
         #expect(session.inputs(through: hold + .milliseconds(32)).allSatisfy { !$0.1.spraying })
+    }
+
+    @Test func restingAfterMovementBuildsPaintAndDripsAcrossSuccessiveFrames() async throws {
+        let session = VirtualStreetSession(), wall = VirtualWall()
+        session.can.distanceMm = 100
+        let engine = await wall.engine
+        engine.shakeWithImpulse(impulseBps: 10_000)
+        let rect = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let start = ContinuousClock.now, moved = start + .milliseconds(20)
+        var previous = start
+        func tick(at time: ContinuousClock.Instant) async throws -> Int {
+            let inputs = session.inputs(through: time)
+            for (instant, input) in inputs {
+                _ = try await wall.tick(input, dt: Float((instant - previous).secondsValue),
+                                        previousRevision: nil, previousView: nil)
+                previous = instant
+            }
+            return inputs.count
+        }
+        func film() throws -> (alpha: Int, drips: Int) {
+            var alpha = 0
+            for patch in try engine.fullPatches().patches {
+                for i in stride(from: 3, to: patch.colorRgba.count, by: 4) { alpha += Int(patch.colorRgba[i]) }
+            }
+            let drips = engine.canvasSnapshot().strokes.flatMap(\.marks).count { $0.kind == .drip }
+            return (alpha, drips)
+        }
+        session.aim(at: CGPoint(x: 160, y: 200), in: rect, time: start)
+        _ = try await tick(at: start)
+        session.aim(at: CGPoint(x: 200, y: 200), in: rect, time: moved)
+        _ = try await tick(at: moved)
+        let moving = try film()
+        var middle = moving
+        for frame in 1...60 {
+            let count = try await tick(at: moved + .nanoseconds(frame * 16_666_667))
+            #expect(count == (frame >= 9 ? 1 : 0))
+            if frame == 30 {
+                middle = try film()
+                #expect(middle.alpha > moving.alpha && middle.drips > moving.drips)
+            }
+        }
+        let end = try film()
+        #expect(end.alpha > middle.alpha && end.drips > middle.drips)
     }
 
     @Test(arguments: [WallMaterialF.concrete, .brick])

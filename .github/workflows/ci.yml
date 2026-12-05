@@ -131,8 +131,8 @@ jobs:
             -test-timeouts-enabled YES -default-test-execution-time-allowance 390 \
             -maximum-test-execution-time-allowance 480 -collect-test-diagnostics never \
             -parallel-testing-enabled NO -only-testing:Graffix-ARUITests CODE_SIGNING_ALLOWED=NO
-      - name: iPhone SE の Street・Spray 操作（iOS 27）
-        timeout-minutes: 24
+      - name: iPhone SE の Street・Spray と最大文字サイズの Map・Feed（iOS 27）
+        timeout-minutes: 30
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
@@ -144,11 +144,12 @@ jobs:
           compact=$(xcrun simctl create "Graffix Compact" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$runtime")
           trap 'xcrun simctl delete "$compact"' EXIT
           python3 scripts/ci-timeout.py 480 xcrun simctl bootstatus "$compact" -b
-          python3 scripts/ci-timeout.py 890 xcodebuild test-without-building \
+          python3 scripts/ci-timeout.py 1200 xcodebuild test-without-building \
             -project Graffix-AR.xcodeproj -scheme Graffix-AR \
             -destination "platform=iOS Simulator,id=$compact" \
             -derivedDataPath build/DerivedData-sim -resultBundlePath build/UITests-compact.xcresult \
             -parallel-testing-enabled NO -collect-test-diagnostics never \
+            -only-testing:Graffix-ARUITests/StreetJourneyUITests/testMapAndFeedControlsAtLargestDynamicType \
             -only-testing:Graffix-ARUITests/StreetSprayUITests/testStreetLightingReplayReactionsAndOnSiteReward \
             -only-testing:Graffix-ARUITests/StreetSprayUITests/testSprayOnSquareWallLayerEditsAndSavedGFXC
       - name: UI test summary (runs, retries, durations)

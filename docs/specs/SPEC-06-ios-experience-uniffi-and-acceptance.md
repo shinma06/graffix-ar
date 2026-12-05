@@ -59,6 +59,7 @@ Swift 6 は権限・センサー・媒体・ストレージ・画面を担当す
 | `spots(filter,center)->Vec<SpotF> / spot(id)->SpotF`、`external_url(kind:u8,key:bytes)->String` | spot は SpotId、座標、種別、作者、任意の作品・DROP・報酬。無効な key は InvalidInput。Swift は確定タップで開く |
 | `react(work_id:WorkId,collector_id:CollectorId,kind:ReactionKind)->ReactionF`、`claim_drop(drop_id:DropId,collector_id:CollectorId,now_ms:u64,fix:Option<LocationFixF>)->ClaimReceiptF` | repository が時刻の高水位を永続化して取引を直列化し、B は SPEC-04 の effective_now_ms で判定。反応は heart/fire の別で各1件。`ReactionF{hearts:u32,fires:u32,already_set:bool}`。`ClaimReceiptF{drop_id,decision,reward_id:Option<RewardId>,unlocked:bool}`、再試行で同一 receipt |
 | `publish(work_id,spot_id:Option<SpotId>) / unpublish(work_id)` | 所有原稿から公開索引を原子的に更新。取り下げてもローカル作品を保つ |
+| `delete_draft(work_id) -> Result<(),CoreError>` | 同梱作品は InvalidInput。原稿の登録、公開状態・地点、反応を同じ compare-exchange で除去する。未登録・削除済みの自作 ID は成功し、再試行で副作用を増やさない |
 
 StreetRepository は新しいストアの初回生成時に `first_run_ms` を compare-exchange で一度だけ保存する。同梱4都市の作品の作成時刻と DROP 開始はその時刻、終了は28日後。既存ストアに初回時刻がない場合は元の開催窓と receipt を引き継ぐ。初期化の I/O 失敗は呼び出し側へ返す。wall_freshness と drop_status は時刻の高水位が進むときに保存し、同時刻と巻戻しでは読み取った snapshot で判定する。
 
@@ -73,13 +74,16 @@ W1-B は確保済みの容量と要求容量を照合し、W2-A は同じ GPU �
 | 場面・観測する操作 | 安定した accessibilityIdentifier |
 |---|---|
 | タブ移動 | `tab.street`、`tab.spray`、`tab.map`、`tab.feed` |
-| Street の面選択、補正、作品・リプレイ、反応、音楽、獲得、缶 | `street.{camera,permission,virtualWall,anchorTier,align,confirm,can}`、`street.piece.<id>`、`street.replay.{start,pause,seek,close}`、`street.{heart,fire,musicLink,claimDrop,claimStatus,creator}`、シート内の獲得 `street.drop.claim`、位置補正確定 `street.align.apply` |
+| Street の面選択、補正、作品・リプレイ、反応、音楽、獲得、缶 | `street.{camera,permission,virtualWall,anchorTier,align,confirm,can,wall,pieces,freshness}`（pieces の値は WorkId）、`street.piece.<id>`、`street.replay.{start,pause,seek,close}`、`street.replay.speed.<n>`（1・2・4）、`street.{heart,fire,musicLink,claimDrop,claimStatus,creator}`、`street.drop.{claim,close,location,teleport}`、`street.light.auto`、`street.music.open`、`street.align.{horizontal,vertical,rotation,reset,apply}` |
 | AR Photo / Reel | `capture.{photo,reel,start,stop,preview,creditArtist,creditTrack,occlusion,share,save,cancel}`。初期クレジットは両方 ON。共有前にプレビュー、キャンセルで一時ファイル削除 |
-| Spray の操作と選択 | `spray.{lock,virtualWall,trigger,pressure,tilt,shake,shakeRing,distance,flareReticle,capWheel,undo,redo,save}`、`spray.mode.<key>`、`spray.cap.<key>`、`spray.finish.<key>`、`spray.color.<key>`、`spray.{audio,haptics}` |
+| Spray の操作と選択 | `spray.{lock,virtualWall,trigger,pressure,tilt,shake,shakeRing,distance,flareReticle,capWheel,undo,redo,clear,adjust,save,saved}`、`spray.mode.<key>`、`spray.cap.<key>`、`spray.finish.<key>`、`spray.color.<key>`、`spray.{audio,haptics}`、`spray.save.{title,confirm,close}`、`spray.{tools,controls,layers}.close` |
 | 層と仮想入力 | `spray.layers.{list,rows,add}`、`spray.layer.<id>.{select,visible,forward,backward,remove}`、`spray.role.<key>`、`virtual.{pointer,distance,tilt,pressure,exit}`、`virtual.light.<key>`、`virtual.material.<key>` |
 | Map の選択、地点・報酬・徒歩案内・通知 | `map.{list,filters,region,locate,subscribe,unsubscribe}`、`map.filter.<key>`、`map.filters.expand`、`map.city.<key>`、`map.pin.<id>`、`map.row.<id>`、`map.spot.{detail,works,reward,window,walk,openStreet,openDrop,close,retry,teleport}` |
 | Feed、プロフィール、公開、Locker | `feed.{section,list,scope,refresh,retry,more,offline}`、`feed.item.<id>`、`feed.{replay,drop,profile,musicLink}`、`feed.{heart,fire}.<id>`、`profile.{name,verified,works,follow,locker,retry,publish,unpublish}`、`profile.publish.{spot,confirm,cancel}`、`profile.link.<key>`、`profile.work.<id>`、`locker.reward.<id>`、`locker.{equip,source}` |
+| 自作の保存作品の削除と確認 | `profile.delete.<id>`、`workDetail.delete`、`work.delete.{confirm,cancel}` |
 | 作品詳細、Scene Lighting Preview、タイムラプス・動画 | `worksList.row.<id>`、`workDetail.{mode,retry}`、`workDetail.scene.{lighting,material,distance,preview,caption}`、`workDetail.scene.wallColor.<id>`、`workDetail.timelapse.{preview,playPause,scrubber,speed,status,timingNote,progress,export,cancel,credit}` |
+
+Profile の保存作品と自作の作品スタジオに削除操作を置く。確認後、公開中なら公開取消 → 原稿（旧形式の原本・取込コピーを含む）の削除 → 登録解除を1件の削除として実行する。未完了の WorkId は端末に記録し、再起動時に表示前に再開する。完了時にサムネイルを破棄し、Profile・Feed・Map に反映する。同梱ショーケースに削除操作は表示しない。
 
 Feed の Profile から保存作品を選ぶと作品スタジオが開く。記録時刻のない作品は `workDetail.timelapse.timingNote` で再構成した時刻を説明する。Debug の共有先は実際の非空ファイルを受け取り、`share.received` と `share.close` で受領・復帰を確認する。
 
@@ -87,4 +91,4 @@ Feed の Profile から保存作品を選ぶと作品スタジオが開く。記
 
 Simulator は Debug 引数で専用ストア・固定時計・壁・照度・位置・人物マスク・共有先記録を注入する。Day/Night の画像、パッチ二面、音指令、獲得前後、動画のデコード結果を assert して xcresult に付ける。実写の壁、人物遮蔽、音・手応えの観察条件は[受入表](../verification/ACCEPTANCE_MATRIX.md)に従う。
 
-Street へ移る要求は WorkId と DROP シートを開く指定を持つ。要求は初期 Feed の範囲外も解決し、対象作品の読込が終わってから該当シートを表示する。仮想壁は距離200 mmを初期値とする。ドラッグの最初の標本を単調時計に対応させ、以後は同じジェスチャー内の時刻差を使う。移動を観測した後の配送途切れは次の標本まで補間を待ち、同じ位置の押下を確認して静止噴射を継続する。終点・解放も時刻順に渡し、同じ正方形に表示と入力を対応させる。
+Street への要求は WorkId、DROP シートの表示指定、壁上再生の開始指定を持つ。初期 Feed の範囲外も解決し、対象作品の読込後に指定を一度だけ適用する。Feed の「壁上で再生」は同じ作品の先頭から自動再生する。仮想壁は距離200 mmを初期値とする。ドラッグの最初の標本を単調時計に対応させ、以後は同じジェスチャー内の時刻差を使う。移動後の60〜90 msの配送途切れでは中間点を静止噴射せず、次の移動標本で補間する。同じ位置の押下を再観測した時点、または押下のまま最後の移動標本から150 ms以上が過ぎた時点で静止とみなし、60 Hzのフレーム時計で終点に吐出する。終点・解放も時刻順に渡し、同じ正方形に表示と入力を対応させる。

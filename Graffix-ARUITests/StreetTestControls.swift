@@ -2,11 +2,11 @@ import XCTest
 
 extension XCUIApplication {
     /// Scrolls the containing viewport until the center can receive a tap, including lazy rows on a compact phone.
-    @MainActor func reveal(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+    @MainActor func reveal(_ target: XCUIElement, forwardSearch: Int = 6, file: StaticString = #filePath, line: UInt = #line) {
         if !target.exists { _ = target.waitForExistence(timeout: 2) }
         var previous = CGRect.null
         var searchDown = false
-        for attempt in 0..<14 {
+        for attempt in 0..<(forwardSearch * 2 + 2) {
             let screen = windows.firstMatch.frame
             let bounds = target.exists ? target.frame : .null
             if target.exists && target.isHittable && bounds.midY >= screen.minY && bounds.midY < screen.maxY {
@@ -24,7 +24,7 @@ extension XCUIApplication {
             let viewport = scroll.frame.intersection(screen)
             guard !viewport.isEmpty else { break }
             if !bounds.isNull { searchDown = bounds.midY < viewport.midY }
-            else if attempt == 6 || (!previous.isNull && previous == bounds) { searchDown.toggle() }
+            else if attempt == forwardSearch || (!previous.isNull && previous == bounds) { searchDown.toggle() }
             previous = bounds
             let x = viewport.minX + max(7, viewport.width * 0.035)
             let top = viewport.minY + viewport.height * 0.23, bottom = viewport.minY + viewport.height * 0.72

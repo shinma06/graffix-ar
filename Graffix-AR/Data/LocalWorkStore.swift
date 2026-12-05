@@ -33,6 +33,9 @@ final class LocalWorkStore {
     private(set) var works: [LocalWorkRecord] = []
 
     private var recordFiles: [String: URL] = [:]
+    var pendingDeletions: [WorkId] {
+        recordFiles.compactMap { $0.value.pathExtension == "deleting" ? $0.key : nil }
+    }
     private var worksDir: URL
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -85,7 +88,7 @@ final class LocalWorkStore {
         )) ?? []
         var index = Index(directory: directory)
         let decoder = JSONDecoder()
-        for file in urls where file.pathExtension == "json" {
+        for file in urls where file.pathExtension == "json" || file.pathExtension == "deleting" {
             guard let data = try? Data(contentsOf: file),
                   var record = try? decoder.decode(LocalWorkRecord.self, from: data),
                   file.deletingPathExtension().lastPathComponent == record.id else { continue }
@@ -143,12 +146,12 @@ final class LocalWorkStore {
 
     /// 元のバイト列を保持し、検算済みコピーと取込記録の両方が揃った時点で返す。
     func canvas(for record: LocalWorkRecord) throws -> (bytes: Data, recorded: Bool) {
-        guard let file = recordFiles[record.id] else { throw CocoaError(.fileNoSuchFile) }
+        guard let file = recordFiles[record.id], file.pathExtension == "json" else { throw CocoaError(.fileNoSuchFile) }
         return try Self.readCanvas(record, file: file, lock: importLock)
     }
 
     func decodedCanvas(for record: LocalWorkRecord) async throws -> (work: SavedWork, recorded: Bool) {
-        guard let file = recordFiles[record.id] else { throw CocoaError(.fileNoSuchFile) }
+        guard let file = recordFiles[record.id], file.pathExtension == "json" else { throw CocoaError(.fileNoSuchFile) }
         return try await Self.decode(record, file: file, lock: importLock)
     }
 
@@ -210,19 +213,37 @@ final class LocalWorkStore {
         }
     }
 
-    func delete(_ record: LocalWorkRecord) {
-        guard let file = recordFiles.removeValue(forKey: record.id) else { return }
+    /// 原稿のメタデータを削除の記録に転用する。Core の登録解除まで残し、途中終了時は起動時に再開する。
+    func beginDeletion(_ record: LocalWorkRecord) throws {
+        guard let file = recordFiles[record.id] else { throw CocoaError(.fileNoSuchFile) }
+        guard file.pathExtension != "deleting" else { return }
+        let marker = file.deletingPathExtension().appendingPathExtension("deleting")
+        try FileManager.default.moveItem(at: file, to: marker)
+        recordFiles[record.id] = marker
+    }
+
+    func delete(_ record: LocalWorkRecord) throws {
+        guard let file = recordFiles[record.id], file.pathExtension == "deleting" else { throw CoreError.Conflict }
         importLock.lock()
         defer { importLock.unlock() }
-        try? FileManager.default.removeItem(at: file)
-        try? FileManager.default.removeItem(at: file.deletingPathExtension().appendingPathExtension("gfxc"))
+        func removeIfPresent(_ url: URL) throws {
+            do { try FileManager.default.removeItem(at: url) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile {}
+        }
+        try removeIfPresent(file.deletingPathExtension().appendingPathExtension("gfxc"))
         if record.canonical != true {
             let imported = worksDir.appendingPathComponent("imports", isDirectory: true)
-                .appendingPathComponent(Self.importID(for: file.deletingPathExtension().lastPathComponent))
+                .appendingPathComponent(record.id)
             for ext in ["gfxc", "json"] {
-                try? FileManager.default.removeItem(at: imported.appendingPathExtension(ext))
+                try removeIfPresent(imported.appendingPathExtension(ext))
             }
         }
+    }
+
+    func finishDeletion(_ record: LocalWorkRecord) throws {
+        guard let marker = recordFiles[record.id], marker.pathExtension == "deleting" else { throw CoreError.Conflict }
+        try FileManager.default.removeItem(at: marker)
+        recordFiles[record.id] = nil
         works.removeAll { $0.id == record.id }
     }
 

@@ -4,7 +4,7 @@
 |---|---|
 | 目的 | 世界の壁に馴染む昼の顔料・夜の発光、実缶に通じる練習、アートと音楽の WALL DROP を iPhone に届ける。[プロダクト設計](product/PRODUCT_DESIGN.md) |
 | 実装契約 | [SPEC-01〜06](specs/README.md) は A 層のシグネチャ、GFXC、UniFFI、画面と受入を規定。[アーキテクチャ](architecture/ARCHITECTURE.md)と[ADR](architecture/ADR/)が担当と理由を記録する |
-| 現行アプリ | iOS 27・Swift 6・SwiftUI と RealityKit。Street・Spray・Map・Feed & Profile が作品、DROP、装備状態を共有する。Simulator の UI テストは作品スタジオ4件、Street・Spray 4件、タブ横断2件 |
+| 現行アプリ | iOS 27・Swift 6・SwiftUI と RealityKit。Street・Spray・Map・Feed & Profile が作品、DROP、装備状態を共有する。Simulator の UI テストは作品スタジオ4件、Street・Spray 4件、タブ横断4件（公開作品の削除・最大文字サイズの操作を含む） |
 | 現行コア | `core/` の Rust workspace。Graffix Core は UniFFI 経由で機能を公開する。時刻加算と SPEC-01〜05 の19入口を `graffix-verified` の実行コードに接続し、呼出側の定理を検証 |
 | Wave 1 | Graffix Core の保存・描画・収集・地図から20入口を呼び出す。S2C の登録と境界差分試験が全入口を対象とする |
 | Wave 2 / 3 | Wall Renderer・AVAudioEngine・Core Haptics・Virtual Street Wall、続いて Street / Spray / Map / Feed & Profile とオリジナルの世界カタログ |
