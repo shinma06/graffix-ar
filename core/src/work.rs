@@ -420,15 +420,46 @@ pub struct WallReplayPlayer {
     state: Mutex<WallReplayState>,
 }
 
+fn replay_position(
+    events: &[crate::timelapse::Event],
+    requested: u32,
+    duration: u32,
+) -> (u32, usize) {
+    let time = requested.min(duration);
+    (time, events.partition_point(|e| e.time <= time))
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn seeks_clamp_and_partition_ordered_marks() {
+    let times: [u32; 3] = kani::any();
+    kani::assume(times[0] <= times[1] && times[1] <= times[2]);
+    let events = times.map(|time| crate::timelapse::Event {
+        time,
+        stroke: 0,
+        mark: 0,
+    });
+    let (requested, duration): (u32, u32) = (kani::any(), kani::any());
+    let (time, end) = replay_position(&events, requested, duration);
+    assert_eq!(
+        time,
+        if requested > duration {
+            duration
+        } else {
+            requested
+        }
+    );
+    assert_eq!(end, times.iter().filter(|&&t| t <= time).count());
+}
+
 #[uniffi::export]
 impl WallReplayPlayer {
     pub fn advance_to(&self, time_ms: u32) -> Result<WallReplayFrameF, CoreError> {
         let mut state = self.state.lock().unwrap();
         let doc = &self.work.doc;
         let duration_ms = doc.canvas_ms;
-        let t_ms = time_ms.min(duration_ms);
         let events = &self.work.timeline.marks;
-        let end = events.partition_point(|e| e.time <= t_ms);
+        let (t_ms, end) = replay_position(events, time_ms, duration_ms);
         if state.time.is_some_and(|last| t_ms < last) {
             // Release the old tiles before allocating the new surface. If allocation
             // fails, the next successful result will still request a full reset.

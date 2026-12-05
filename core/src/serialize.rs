@@ -122,11 +122,13 @@ fn read_mark(r: &mut Reader) -> Result<MarkF> {
     }
     Ok(m)
 }
+fn checksum_offset(len: usize) -> Option<usize> {
+    (16..=FILE_LIMIT).contains(&len).then(|| len - 4)
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Drawing> {
-    if !(16..=FILE_LIMIT).contains(&bytes.len()) {
-        return Err(corrupt("file length"));
-    }
-    let (body, checksum) = bytes.split_at(bytes.len() - 4);
+    let end = checksum_offset(bytes.len()).ok_or_else(|| corrupt("file length"))?;
+    let (body, checksum) = bytes.split_at(end);
     let mut r = Reader::new(body);
     if r.bytes(4)? != MAGIC {
         return Err(corrupt("magic"));
@@ -379,6 +381,38 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
 
 #[cfg(kani)]
 mod proofs {
+    #[kani::proof]
+    fn frame_and_header_reads_are_bounded() {
+        let len: usize = kani::any();
+        if let Some(end) = super::checksum_offset(len) {
+            assert!(end >= 12 && end + 4 == len && len <= super::FILE_LIMIT);
+        } else {
+            assert!(len < 16 || len > super::FILE_LIMIT);
+        }
+        let word: [u8; 4] = kani::any();
+        let n = usize::from(kani::any::<u8>()).min(4);
+        let mut r = super::Reader::new(&word[..n]);
+        match r.u32() {
+            Ok(v) => assert!(n == 4 && v == u32::from_le_bytes(word) && r.remaining() == 0),
+            Err(_) => assert!(n < 4 && r.remaining() as usize == n),
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn crc_matches_bitwise_polynomial() {
+        let bytes: [u8; 3] = kani::any();
+        let len = usize::from(kani::any::<u8>()).min(bytes.len());
+        let mut reference = u32::MAX;
+        for &byte in &bytes[..len] {
+            reference ^= u32::from(byte);
+            for _ in 0..8 {
+                reference = (reference >> 1) ^ if reference & 1 == 1 { 0xedb88320 } else { 0 };
+            }
+        }
+        assert_eq!(super::crc32(&bytes[..len]), !reference);
+    }
+
     #[kani::proof]
     fn codec_bounds() {
         let (a, b, limit): (u32, u32, u32) = (kani::any(), kani::any(), kani::any());

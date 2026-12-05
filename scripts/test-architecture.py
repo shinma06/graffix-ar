@@ -1,5 +1,6 @@
 """Temporary-repository regression cases for check-architecture.py --self-test."""
 
+import plistlib
 import re
 import shutil
 import subprocess
@@ -7,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 
-def run(publication_errors, kit_errors, cargo_config_errors, kernel_entries, repo):
+def run(publication_errors, kit_errors, cargo_config_errors, privacy_errors, notice_errors, kernel_entries, repo):
     count = 0
 
     def expect(errors, diagnostic=""):
@@ -82,6 +83,61 @@ def run(publication_errors, kit_errors, cargo_config_errors, kernel_entries, rep
         file_case(swift, 'let s = "https://example.org/"', "construct the link")
         file_case("Graffix-AR/Map/WorkPinProvider.swift", 'let url = "https://example.com/sample_tokyo_writer"', "construct the link")
         file_case(swift, "let heat = 50 * hearts + 125 * fires", "reaction heat")
+
+        for api in ("URLSession.shared", "NSURLSession()", "import CFNetwork", "NWConnection(",
+                    "nw_connection_create(", "NSURLConnection(", "ATTrackingManager.requestTrackingAuthorization"):
+            file_case(swift, api, "networking or tracking")
+        file_case(swift, '// NWConnection\nlet message = "URLSession.shared"')
+        file_case(swift, r'let s = "task \(URLSession.shared)"', "networking or tracking")
+        file_case(swift, r'let s = #"task \#(URLSession.shared)"#', "networking or tracking")
+        file_case(swift, r'let s = "escaped \\(URLSession.shared)"')
+        file_case(swift, r'let s = "message \(label("URLSession.shared"))"')
+        file_case(swift, "import MapKit\nUIApplication.shared.open(verifiedURL)")
+        file_case("Graffix-ARTests/Fake.swift", "URLSession.shared")
+        for expr in ("Color(red: 1, green: 0, blue: 0)", "UIColor(red: 0.1)", "Color(hue: 0.4)",
+                     "SwiftUI.Color /* note */ (\n .sRGB, red: 1)", "Color.init(rgb: 0xabcdef)"):
+            file_case(swift, expr, "colors in StreetTheme")
+        file_case("Graffix-AR/UI/Theme/StreetTheme.swift", "Color(red: 1)")
+        file_case("Graffix-AR/Fake/StreetTheme.swift", "Color(hue: 0)", "colors in StreetTheme")
+        file_case(swift, "Color(ink: reward.color)\nlet tint = StreetTheme.cyan")
+        for token in ("ShareReceipt()", "openSimulation()", "UITestWorkFixtures.self",
+                      'let key = "-GraffixStreetUITest"', 'env["GRAFFIX_SIMULATION"]'):
+            file_case(swift, token, "isolate simulation")
+            file_case(swift, f"#if DEBUG && targetEnvironment(simulator)\n{token}\n#endif")
+        for src in ("#if DEBUG\n#else\nShareReceipt()\n#endif",
+                    "#if DEBUG || canImport(UIKit)\nShareReceipt()\n#endif",
+                    "#if DEBUG\n#elseif canImport(XCTest)\nShareReceipt()\n#endif",
+                    '#if !DEBUG\nlet s = #"GRAFFIX_SIMULATION"#\n#endif'):
+            file_case(swift, src, "isolate simulation")
+        for src in ("#if !DEBUG\n#else\nShareReceipt()\n#endif",
+                    "#if DEBUG\n#if canImport(XCTest)\n#else\nShareReceipt()\n#endif\n#endif",
+                    "#if INTERNAL\n#elseif DEBUG\nShareReceipt()\n#endif", "/* ShareReceipt() */"):
+            file_case(swift, src)
+
+        privacy = "Graffix-AR/PrivacyInfo.xcprivacy"
+        expect(privacy_errors(root), "missing")
+        file_case(privacy, "not a plist", "invalid plist", privacy_errors)
+        for value in (True, 0, "false", None, False):
+            data = {} if value is None else {"NSPrivacyTracking": value}
+            file_case(privacy, plistlib.dumps(data).decode(),
+                      "" if value is False else "boolean false", privacy_errors)
+
+        pkg = {"name": "sample", "version": "1.2.0", "checksum": "a" * 64,
+               "source": "registry+https://github.com/rust-lang/crates.io-index"}
+        row = "| [sample](https://crates.io/crates/sample/1.2.0) | 1.2.0 | `MIT` |"
+        def notices(contents, diagnostic="", packages=(pkg,)):
+            file_case("THIRD_PARTY_NOTICES.md", contents, diagnostic,
+                      lambda path: notice_errors(path, packages))
+        expect(notice_errors(root, [pkg]), "missing THIRD_PARTY")
+        notices(row)
+        notices("", "missing sample")
+        notices(row + "\n" + row, "unexpected sample")
+        notices(row, "missing sample 2.0", [pkg, dict(pkg, version="2.0")])
+        notices(row.replace("| 1.2.0 |", "| 1.3.0 |"), "missing sample")
+        notices(row + "\n| [junk](https://invalid) |", "malformed crate notice")
+        notices(row, "crates.io source", [dict(pkg, source="git+file:///local")])
+        notices(row, "SHA-256", [dict(pkg, checksum="abc")])
+        notices("", packages=[{"name": "graffix-core", "version": "0.1.0"}])
 
         kit = root / "scripts/pdd"
         shutil.copytree(repo / "scripts/pdd", kit)

@@ -3,13 +3,16 @@
 
 import hashlib
 import json
+import plistlib
 import re
 import runpy
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
+from xml.parsers.expat import ExpatError
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "core/crates/graffix-verified"
@@ -55,49 +58,134 @@ SWIFT_TOKEN = re.compile(r'//[^\n]*|/\*|(?P<hash>#*)("{3}|")')
 
 
 def swift_parts(source):
-    """Yield code, literals and comments, preserving offsets for diagnostics."""
-    pos = 0
-    while match := SWIFT_TOKEN.search(source, pos):
-        start = match.start()
-        yield "code", pos, source[pos:start]
-        end = match.end()
-        if match[0] == "/*":
-            depth = 1
-            for block in re.finditer(r"/\*|\*/", source[end:]):
-                depth += 1 if block[0] == "/*" else -1
-                if depth == 0:
-                    end += block.end()
-                    break
-            else:
-                end = len(source)
-            kind = "comment"
-        elif match[0].startswith("//"):
-            kind = "comment"
-        else:
-            hashes, quotes = match.group("hash", 2)
-            stop = quotes + hashes
-            escape = "\\" + hashes
-            while end < len(source):
-                if source.startswith(escape, end):
-                    end += len(escape) + 1
-                elif source.startswith(stop, end):
-                    end += len(stop)
-                    break
+    """Yield source spans; interpolated expressions (including nested strings) are Swift code."""
+    expr_token = re.compile(SWIFT_TOKEN.pattern + r"|[()]")
+
+    def code(pos, depth=0):
+        pattern = expr_token if depth else SWIFT_TOKEN
+        while match := pattern.search(source, pos):
+            start, end = match.span()
+            yield "code", pos, source[pos:start]
+            if match[0] in {"(", ")"}:
+                depth += 1 if match[0] == "(" else -1
+                yield "code", start, source[start:end]
+                if not depth:
+                    return end
+            elif match[0].startswith("//"):
+                yield "comment", start, source[start:end]
+            elif match[0] == "/*":
+                nesting = 1
+                for block in re.finditer(r"/\*|\*/", source[end:]):
+                    nesting += 1 if block[0] == "/*" else -1
+                    if not nesting:
+                        end += block.end()
+                        break
                 else:
-                    end += 1
-            kind = "literal"
-        yield kind, start, source[start:end]
-        pos = end
-    yield "code", pos, source[pos:]
+                    end = len(source)
+                yield "comment", start, source[start:end]
+            else:
+                hashes, quotes = match.group("hash", 2)
+                stop, escape = quotes + hashes, "\\" + hashes
+                while end < len(source):
+                    if source.startswith(escape + "(", end):
+                        end += len(escape) + 1
+                        yield "literal", start, source[start:end]
+                        start = end = yield from code(end, 1)
+                    elif source.startswith(escape, end):
+                        end += len(escape) + 1
+                    elif source.startswith(stop, end):
+                        end += len(stop)
+                        break
+                    else:
+                        end += 1
+                yield "literal", start, source[start:end]
+            pos = end
+        yield "code", pos, source[pos:]
+        return len(source)
+
+    yield from code(0)
+
+
+NETWORK_API = re.compile(
+    r"\b(?:URLSession\w*|NSURLSession\w*|NSURLConnection|CFNetwork|CFHTTPStream\w*|"
+    r"NWConnection\w*|nw_connection_\w+|FoundationNetworking|AppTrackingTransparency|"
+    r"ATTrackingManager|ASIdentifierManager)\b"
+)
+RAW_COLOR = re.compile(r"\b(?:UI)?Color\s*(?:\.\s*init\s*)?\(\s*(?:\.\w+\s*,\s*)?(?:red|hue|rgb)\s*:")
+DEBUG_FIXTURE = re.compile(r"\b(?:ShareReceipt|openSimulation|UITestWorkFixtures|GraffixStreetUITest|"
+                           r"GraffixUITestSeedWorks|isSimulation|teleport|StreetSimulation|GRAFFIX_SIMULATION|GRAFFIX_UITEST_WORKS)\b")
+
+
+def release_condition(expr):
+    """Evaluate DEBUG as false. Unknown Swift platform/build predicates can take either value."""
+    expr = expr.strip()
+    depth = 0
+    cuts = {"||": [], "&&": []}
+    for i, char in enumerate(expr):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif depth == 0 and expr[i:i+2] in cuts:
+            cuts[expr[i:i+2]].append(i)
+    for op in ("||", "&&"):
+        if cuts[op]:
+            i = cuts[op][0]
+            a, b = release_condition(expr[:i]), release_condition(expr[i+2:])
+            return {x or y if op == "||" else x and y for x in a for y in b}
+    if expr.startswith("!"):
+        return {not v for v in release_condition(expr[1:])}
+    if expr.startswith("(") and expr.endswith(")"):
+        return release_condition(expr[1:-1])
+    return {False} if expr == "DEBUG" else {False, True}
+
+
+def app_swift_errors(name, code, with_literals):
+    for pattern, diagnostic in ((NETWORK_API, "direct networking or tracking API"),
+                                (RAW_COLOR, "define screen colors in StreetTheme")):
+        if pattern is RAW_COLOR and name == "Graffix-AR/UI/Theme/StreetTheme.swift":
+            continue
+        for match in pattern.finditer(code):
+            yield f"{name}:{code.count(chr(10), 0, match.start()) + 1}: {diagnostic}"
+
+    # Each conditional chain remembers the parent branch and whether a Release
+    # build could still reach a later #elseif/#else. Keep launch keys in strings.
+    stack = []
+    reachable = True
+    for line, (source, literals) in enumerate(zip(code.split("\n"), with_literals.split("\n")), 1):
+        directive = re.match(r"\s*#(if|elseif|else|endif)\b(.*)", source)
+        if directive:
+            kind, expr = directive.groups()
+            if kind == "if":
+                parent, pending = reachable, reachable
+            elif stack:
+                parent, pending = stack.pop()
+            else:
+                yield f"{name}:{line}: unmatched Swift conditional"
+                continue
+            if kind in {"if", "elseif"}:
+                values = release_condition(expr)
+                reachable = pending and True in values
+                stack.append((parent, pending and False in values))
+            elif kind == "else":
+                reachable = pending
+                stack.append((parent, False))
+            else:
+                reachable = parent
+        if reachable and DEBUG_FIXTURE.search(literals):
+            yield f"{name}:{line}: isolate simulation fixtures with DEBUG"
 
 
 def swift_errors(path, root):
     source = path.read_text()
     parts = []
+    with_literals = []
     joined = ""
     for kind, pos, value in swift_parts(source):
         # Preserve newlines/columns; declarations may span comments.
-        parts.append(value if kind == "code" else re.sub(r"[^\n]", " ", value))
+        masked = re.sub(r"[^\n]", " ", value)
+        parts.append(value if kind == "code" else masked)
+        with_literals.append(masked if kind == "comment" else value)
         if kind == "code" and value.strip() not in {"", "+"}:
             joined = ""
         if kind != "literal":
@@ -107,6 +195,9 @@ def swift_errors(path, root):
         if LINK.search(joined):
             yield f"{path.relative_to(root)}:{line}: construct the link in graffix-core"
     code = "".join(parts)
+    name = path.relative_to(root).as_posix()
+    if name.startswith("Graffix-AR/"):
+        yield from app_swift_errors(name, code, "".join(with_literals))
     for match in DOMAIN_DECL.finditer(code):
         line = code.count("\n", 0, match.start()) + 1
         yield f"{path.relative_to(root)}:{line}: {match[0]} belongs in Rust"
@@ -203,7 +294,7 @@ def publication_errors(root):
         return sorted(set(result.decode().split("\0")) - {""})
 
     # Check excluded and untracked decks too, without reading binary contents.
-    for name in git_paths("-co", "--", *[f":(icase,glob)**/*.{ext}" for ext in ("pdf", "key", "pptx")]):
+    for name in git_paths("-co", "--", *[f":(icase,glob)**/*.{ext}" for ext in ("pdf", "key", "keynote", "ppt", "pptx")]):
         path = root / name
         if path.exists() or path.is_symlink():
             yield f"{name}: PDFs and source decks must stay out of the repository"
@@ -247,8 +338,45 @@ def cargo_config_errors(root):
                 yield f"{path.relative_to(root)}: source and patch overrides are forbidden"
 
 
+def privacy_errors(root):
+    path = root / "Graffix-AR/PrivacyInfo.xcprivacy"
+    try:
+        manifest = plistlib.loads(path.read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+        yield "Graffix-AR/PrivacyInfo.xcprivacy: missing or invalid plist"
+        return
+    if not isinstance(manifest, dict) or manifest.get("NSPrivacyTracking") is not False:
+        yield "PrivacyInfo.xcprivacy: NSPrivacyTracking must be the boolean false"
+
+
+def notice_errors(root, packages):
+    expected = Counter()
+    for pkg in packages:
+        name, version = pkg["name"], pkg["version"]
+        if name in {"graffix-core", "graffix-verified"} and "source" not in pkg:
+            continue
+        if pkg.get("source") != REGISTRY or not re.fullmatch(r"[0-9a-f]{64}", pkg.get("checksum", "")):
+            yield f"core/Cargo.lock: {name} {version} requires crates.io source and SHA-256"
+        expected[name, version] += 1
+    path = root / "THIRD_PARTY_NOTICES.md"
+    if not path.is_file():
+        yield "missing THIRD_PARTY_NOTICES.md"
+        return
+    row = re.compile(r"\| \[([\w-]+)\]\(https://crates\.io/crates/\1/([^\s)]+)\) \| \2 \| `[^`|]+` \|")
+    actual = Counter()
+    for line in path.read_text().splitlines():
+        if match := row.fullmatch(line):
+            actual[match.groups()] += 1
+        elif re.match(r"^\s*\|\s*\[", line):
+            yield "THIRD_PARTY_NOTICES.md: malformed crate notice"
+    for label, difference in (("missing", expected - actual), ("unexpected", actual - expected)):
+        for name, version in sorted(difference):
+            yield f"THIRD_PARTY_NOTICES.md: {label} {name} {version}"
+
+
 def check():
     yield from publication_errors(ROOT)
+    yield from privacy_errors(ROOT)
     preflight = [*kit_errors(ROOT), *cargo_config_errors(ROOT)]
     if preflight:
         yield from preflight
@@ -264,6 +392,7 @@ def check():
         return
     version = json.loads((ROOT / "scripts/pdd/verus-toolchain.json").read_text())["vstd_version"]
     lock = tomllib.loads((ROOT / "core/Cargo.lock").read_text())
+    yield from notice_errors(ROOT, lock["package"])
     locked = [p for p in lock["package"] if p["name"] == "vstd"]
     if len(locked) != 1 or locked[0]["version"] != version or locked[0].get("source") != REGISTRY or not re.fullmatch(
         r"[0-9a-f]{64}", locked[0].get("checksum", "")
@@ -287,7 +416,7 @@ def check():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         tests = runpy.run_path(str(ROOT / "scripts/test-architecture.py"))
-        tests["run"](publication_errors, kit_errors, cargo_config_errors, KERNEL_ENTRIES, ROOT)
+        tests["run"](publication_errors, kit_errors, cargo_config_errors, privacy_errors, notice_errors, KERNEL_ENTRIES, ROOT)
     elif sys.argv[1:]:
         sys.exit("usage: check-architecture.py [--self-test]")
     else:
