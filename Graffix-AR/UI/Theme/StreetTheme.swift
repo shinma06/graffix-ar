@@ -73,7 +73,7 @@ struct StreetLightBar: View {
                 let chosen = showsPreset && selection == light
                 Button { selection = light } label: {
                     Image(systemName: light.symbol)
-                        .frame(minWidth: 44, minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         .foregroundStyle(chosen ? StreetTheme.asphalt : StreetTheme.chrome)
                         .background(chosen ? light.tint : .clear, in: Capsule())
                 }

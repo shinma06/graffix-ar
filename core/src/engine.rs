@@ -781,7 +781,9 @@ impl EngineState {
         let mut batch = Batch::default();
         let mut first = false;
         if let (Some(p), Some(dist)) = (uv.filter(|_| wants), estimate.distance) {
-            let speed = if dt > 0 {
+            let current = self.painter.filter(|_| self.cap == input.cap);
+            let pressed = current.is_none();
+            let speed = if !pressed && dt > 0 {
                 self.last_uv.map_or(0, |prev| {
                     ((p - prev).len() * 1e6 / dt as f32).round() as u32
                 })
@@ -798,12 +800,10 @@ impl EngineState {
                 assisted,
                 layer: input.layer_id,
             };
-            let current = self.painter.filter(|_| self.cap == input.cap);
-            let pressed = current.is_none();
             let mut painter =
                 current.unwrap_or_else(|| Painter::begin(self.doc.strokes.len() as u32, p, now));
             first = !painter.deposited;
-            batch = painter.advance(p, n, now, dt, pressed, &self.cells);
+            batch = painter.advance(p, n, now, pressed, &self.cells);
             painter.deposited |= !batch.marks.is_empty();
             next = Some(painter)
         }

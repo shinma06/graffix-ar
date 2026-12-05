@@ -27,6 +27,8 @@ final class SensoryCoordinator {
     private let events: NotificationCenter
     private var observers = [NSObjectProtocol]()
     private var sessionObservers = [NotificationCenter.ObservationToken]()
+    enum Source { case ar, virtual }
+    private(set) var source: Source?
     private var visible = false
     private var foreground = true
     private var interrupted = false
@@ -80,6 +82,20 @@ final class SensoryCoordinator {
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             MainActor.assumeIsolated { if let self { action(self, reason) } }
         })
+    }
+
+    func activate(for source: Source, onReset: @escaping () -> Void) {
+        if self.source != source { deactivate() }
+        self.source = source
+        self.onReset = onReset
+        activate()
+    }
+
+    func deactivate(for source: Source) {
+        guard self.source == source else { return }
+        deactivate()
+        self.source = nil
+        onReset = nil
     }
 
     func activate() {

@@ -4,6 +4,7 @@ struct SprayScreen: View {
     let store: StreetAppStore
     @Bindable var studio: SprayStudio
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var panel: Panel?
     @State private var clearConfirmation = false
     @State private var title = ""
@@ -14,51 +15,59 @@ struct SprayScreen: View {
     private struct Connection: Equatable { let active, live: Bool }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                StreetSectionHeader(title: "Spray", caption: "Graffix AR") {
-                    HStack(spacing: 4) {
-                        history
-                        StreetIcon(title: "作品を保存", symbol: "square.and.arrow.down", id: "spray.save", tint: StreetTheme.cyan, filled: true) {
-                            title = LocalWorkStore.defaultTitle()
-                            panel = .save
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(spacing: 0) {
+                    StreetSectionHeader(title: "Spray", caption: "Graffix AR") {
+                        HStack(spacing: 4) {
+                            history
+                            StreetIcon(title: "作品を保存", symbol: "square.and.arrow.down", id: "spray.save", tint: StreetTheme.cyan, filled: true) {
+                                title = LocalWorkStore.defaultTitle()
+                                panel = .save
+                            }
                         }
+                    }.padding(.horizontal, 16).padding(.vertical, 8)
+                    CameraPermissionNote(camera: studio.camera)
+                    StudioWall(studio: studio) { panel = .controls }
+                        .frame(width: min(viewport.size.width - (typeSize.isAccessibilitySize ? 32 : 0),
+                                          viewport.size.height * (typeSize.isAccessibilitySize ? 0.5 : 0.7)))
+                        .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack {
+                            Button { panel = .can } label: {
+                                HStack(spacing: 8) {
+                                    CanSample(color: currentColor)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(studio.virtual.can.cap.studioName).font(.headline.bold())
+                                        Text(studio.virtual.can.customColor == nil ? studio.finish.label : studio.reward?.title ?? studio.finish.label)
+                                            .font(StreetTheme.telemetry).foregroundStyle(StreetTheme.chrome)
+                                    }
+                                    Image(systemName: "slider.horizontal.3")
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityLabel("缶・仕上げ・インクを選択").accessibilityIdentifier("spray.capWheel")
+                            Spacer()
+                            StreetIcon(title: "レイヤー", symbol: "square.3.layers.3d", id: "spray.layers.list", tint: StreetTheme.violet) { panel = .layers }
+                            StreetIcon(title: "壁をクリア", symbol: "eraser", id: "spray.clear") { clearConfirmation = true }
+                        }
+                        CanCapWheel(studio: studio, detail: false)
+                    }.padding(12).background(StreetTheme.inset)
+                    if let saved {
+                        Label("「\(saved.title)」を作品に保存しました", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline).foregroundStyle(StreetTheme.emerald)
+                            .padding(8).accessibilityIdentifier("spray.saved")
                     }
-                }.padding(.horizontal, 16).padding(.vertical, 8)
-                CameraPermissionNote(camera: studio.camera)
-                StudioWall(studio: studio) { panel = .controls }
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        Button { panel = .can } label: {
-                            HStack(spacing: 8) {
-                                CanSample(color: currentColor)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(studio.virtual.can.cap.studioName).font(.headline.bold())
-                                    Text(studio.virtual.can.customColor == nil ? studio.finish.label : studio.reward?.title ?? studio.finish.label)
-                                        .font(StreetTheme.telemetry).foregroundStyle(StreetTheme.chrome)
-                                }
-                                Image(systemName: "slider.horizontal.3")
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel("缶・仕上げ・インクを選択").accessibilityIdentifier("spray.capWheel")
-                        Spacer()
-                        StreetIcon(title: "レイヤー", symbol: "square.3.layers.3d", id: "spray.layers.list", tint: StreetTheme.violet) { panel = .layers }
-                        StreetIcon(title: "壁をクリア", symbol: "eraser", id: "spray.clear") { clearConfirmation = true }
-                    }
-                    CanCapWheel(studio: studio, detail: false)
-                }.padding(12).background(StreetTheme.inset)
-                if let saved {
-                    Label("「\(saved.title)」を作品に保存しました", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline).foregroundStyle(StreetTheme.emerald)
-                        .padding(8).accessibilityIdentifier("spray.saved")
+                    if typeSize.isAccessibilitySize { bottomControls }
                 }
-            }
+            }.scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomControls }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if !typeSize.isAccessibilitySize { bottomControls } }
         .foregroundStyle(StreetTheme.chrome).background(StreetTheme.background)
         .task(id: Connection(active: phase == .active, live: studio.camera.isLive)) {
             guard phase == .active else { studio.stop(); return }
             await studio.run()
+        }
+        .onChange(of: studio.camera.model.lockedWallID) {
+            if studio.camera.isLive { studio.applyPendingCameraFinish() }
         }
         .onChange(of: panel) { studio.press(false) }
         .onDisappear { triggerRelease?.cancel(); studio.stop() }
@@ -92,7 +101,8 @@ struct SprayScreen: View {
     }
 
     private var bottomControls: some View {
-        HStack {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout())
+        return layout {
             ShakeRing(studio: studio)
             Spacer()
             Text(studio.camera.isLive ? "壁の中央へ" : "壁をなぞって描く")

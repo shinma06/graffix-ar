@@ -9,24 +9,7 @@ struct StreetExhibit {
     let work: SavedWork
     let still: StreetWallSurface
 
-    // カタログの展示場所に対応する表示素材。自由制作の壁はコンクリートから始める。
-    static func material(for id: WorkId) -> WallMaterialF {
-        switch id {
-        case "tokyo-piece": .metalShutter
-        case "london-piece": .brick
-        default: .concrete
-        }
-    }
 
-    static func city(for id: WorkId) -> String {
-        switch id {
-        case "tokyo-piece": "TOKYO"
-        case "london-piece": "LONDON"
-        case "nyc-piece": "NYC"
-        case "berlin-piece": "BERLIN"
-        default: "作品"
-        }
-    }
 }
 
 @MainActor @Observable
@@ -52,7 +35,7 @@ final class StreetGallery {
         try Task.checkCancellation()
         // 同じ正方形の展示窓を静止画と再生が使う。編集の2 m窓は Spray の入力面が所有する。
         let still = try StreetWallSurface(wallWindow: Self.exhibitionWindow)
-        style.material = StreetExhibit.material(for: item.workId)
+        style.material = CatalogWall.resolve(item.workId, spot: fresh.spot).material
         try still.present(final, replacesSurface: true, material: style.material, lighting: style.light.preset.mix)
         exhibit = StreetExhibit(item: item, profile: profile, drop: drop, work: work, still: still)
         piece = fresh

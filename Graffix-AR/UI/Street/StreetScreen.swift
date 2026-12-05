@@ -2,12 +2,15 @@ import SwiftUI
 
 struct StreetScreen: View {
     let store: StreetAppStore
+    @Bindable var navigation: StreetNavigation
     let camera: StreetCamera
     let openInSpray: (StreetWallStyle, RewardF?) async throws -> Void
     @Environment(\.scenePhase) private var phase
     @State private var gallery = StreetGallery()
     @State private var shutter = StreetShutter()
     @State private var selection: WorkId?
+    @State private var pendingDrop: WorkId?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sheet: Panel?
     @State private var alignment = StreetAlignment()
     @State private var autoLight = true
@@ -16,7 +19,7 @@ struct StreetScreen: View {
 
     private var item: FeedItemF? {
         let feed = store.globalFeed
-        return feed.first { $0.workId == selection } ?? feed.first { $0.workId == "tokyo-piece" } ?? feed.first
+        return feed.first { $0.workId == selection } ?? feed.first { $0.workId == CatalogWall.featuredWork } ?? feed.first
     }
 
     var body: some View {
@@ -26,25 +29,30 @@ struct StreetScreen: View {
                 StreetCameraCanvas(camera: camera, artwork: gallery.surface, viewingArtwork: true, alignment: alignment, usesEnvironmentLight: autoLight)
                     .ignoresSafeArea().accessibilityIdentifier("street.camera")
             }
-            ScrollView {
-                VStack(spacing: 0) {
-                    header.padding(.horizontal, 18).padding(.vertical, 8).background(StreetTheme.background)
-                    CameraPermissionNote(camera: camera)
-                    wall
-                    if let exhibit = gallery.exhibit, let item {
-                        metadata(exhibit, item: item)
+            GeometryReader { viewport in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        header.padding(.horizontal, 18).padding(.vertical, 8).background(StreetTheme.background)
+                        CameraPermissionNote(camera: camera)
+                        wall.frame(width: min(viewport.size.width - (typeSize.isAccessibilitySize ? 32 : 0),
+                                          viewport.size.height * (typeSize.isAccessibilitySize ? 0.5 : 0.7)))
+                            .frame(maxWidth: .infinity)
+                        if let exhibit = gallery.exhibit, let item {
+                            metadata(exhibit, item: item)
+                        }
+                        if typeSize.isAccessibilitySize { captureBar }
                     }
-                }
-            }.scrollIndicators(.hidden)
+                }.scrollIndicators(.hidden)
+            }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { captureBar }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if !typeSize.isAccessibilitySize { captureBar } }
         .foregroundStyle(StreetTheme.chrome)
         .task(id: item?.workId) {
             guard let item else { return }
             do {
                 try await gallery.load(item: item, store: store)
                 while !Task.isCancelled {
-                    try await Task.sleep(for: .seconds(10))
+                    try await Task.sleep(for: .seconds(60))
                     try await gallery.refresh(store: store)
                 }
             } catch where !Task.isCancelled { message = error.streetMessage }
@@ -54,8 +62,26 @@ struct StreetScreen: View {
             if phase == .active { await camera.authorize() }
             else { shutter.cancel(); gallery.replay?.pause() }
         }
+        .task(id: navigation.streetTarget) {
+            guard let target = navigation.streetTarget else { return }
+            do {
+                _ = try await store.resolveFeedItem(target.workId)
+                try Task.checkCancellation()
+                sheet = nil
+                pendingDrop = target.openDropSheet ? target.workId : nil
+                selection = target.workId
+                alignment = store.alignment(for: target.workId)
+                presentTargetDrop()
+            } catch where !Task.isCancelled { message = error.streetMessage }
+            catch {}
+            if navigation.streetTarget == target { navigation.streetTarget = nil }
+        }
+        .onChange(of: gallery.exhibit?.item.workId) { presentTargetDrop() }
         .onDisappear { shutter.cancel(); gallery.closeReplay() }
-        .onChange(of: selection) { shutter.cancel() }
+        .onChange(of: item?.workId, initial: true) { _, id in
+            shutter.cancel()
+            alignment = id.map(store.alignment(for:)) ?? StreetAlignment()
+        }
         .onChange(of: camera.isLive) { shutter.cancel() }
         .onChange(of: camera.model.trackingWall) { _, tracked in
             if camera.isLive && !tracked { shutter.cancel(); gallery.replay?.pause() }
@@ -71,12 +97,18 @@ struct StreetScreen: View {
         .streetError($message)
     }
 
+    private func presentTargetDrop() {
+        guard let id = pendingDrop, gallery.exhibit?.item.workId == id else { return }
+        pendingDrop = nil
+        if gallery.exhibit?.drop != nil { sheet = .drop }
+    }
+
     private var header: some View {
         StreetSectionHeader(title: "Street", caption: "Graffix AR") {
             Button { sheet = .pieces } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "globe.asia.australia.fill")
-                    Text(item.map { StreetExhibit.city(for: $0.workId) } ?? "作品").font(StreetTheme.telemetry)
+                    Text(item.map { CatalogWall.resolve($0.workId, spot: gallery.piece?.spot).city } ?? "作品").font(StreetTheme.telemetry)
                     Image(systemName: "chevron.down").font(.caption2.bold())
                 }
             }.buttonStyle(StreetControlStyle()).accessibilityLabel("展示する作品を選択")
@@ -219,7 +251,8 @@ struct StreetScreen: View {
 
     private var captureBar: some View {
         let recording = shutter.service?.reel.isRecording == true
-        return HStack(spacing: 8) {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
             HStack(spacing: 0) {
                 mode(.photo, symbol: "camera.fill", label: "写真")
                 mode(.reel, symbol: "video.fill", label: "リール")
@@ -250,7 +283,7 @@ struct StreetScreen: View {
     }
 
     private func mode(_ mode: StreetShutter.Mode, symbol: String, label: String) -> some View {
-        Button { shutter.mode = mode } label: { Image(systemName: symbol).frame(width: 44, height: 44) }
+        Button { shutter.mode = mode } label: { Image(systemName: symbol).padding(8).frame(minWidth: 44, minHeight: 44) }
             .foregroundStyle(shutter.mode == mode ? StreetTheme.asphalt : StreetTheme.chrome)
             .background(shutter.mode == mode ? StreetTheme.chrome : .clear, in: Circle())
             .disabled(shutter.busy).accessibilityLabel(label)
@@ -278,12 +311,11 @@ struct StreetScreen: View {
                 List(store.globalFeed, id: \.workId) { candidate in
                     Button {
                         selection = candidate.workId
-                        alignment = StreetAlignment()
                         sheet = nil
                     } label: {
                         HStack {
                             VStack(alignment: .leading) {
-                                Text(StreetExhibit.city(for: candidate.workId)).font(StreetTheme.telemetry).foregroundStyle(StreetTheme.cyan)
+                                Text(CatalogWall.resolve(candidate.workId).city).font(StreetTheme.telemetry).foregroundStyle(StreetTheme.cyan)
                                 Text(candidate.title).font(.headline)
                             }
                             Spacer()
@@ -327,8 +359,11 @@ struct StreetScreen: View {
                     .accessibilityLabel("上下").accessibilityIdentifier("street.align.vertical")
                 Text("回転"); Slider(value: $alignment.degrees, in: -180...180)
                     .accessibilityLabel("回転").accessibilityIdentifier("street.align.rotation")
-                Button("位置を確定") { sheet = nil }.buttonStyle(StreetControlStyle(tint: StreetTheme.cyan))
-                    .accessibilityIdentifier("street.confirm")
+                Button("位置を確定") {
+                    if let id = item?.workId { store.confirm(alignment, for: id) }
+                    sheet = nil
+                }.buttonStyle(StreetControlStyle(tint: StreetTheme.cyan))
+                    .accessibilityIdentifier("street.align.apply")
                 Button("別の面を選ぶ") {
                     camera.model.unlock(); alignment = StreetAlignment(); sheet = nil
                 }.buttonStyle(StreetControlStyle()).accessibilityIdentifier("street.align.reset")
@@ -346,7 +381,7 @@ private struct CameraLockControl: View {
     let align: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("手動位置合わせ · Tier A").font(StreetTheme.telemetry).padding(5)
+            Text("手動で壁に合わせる").font(StreetTheme.telemetry).padding(5)
                 .background(StreetTheme.asphalt, in: Capsule()).accessibilityIdentifier("street.anchorTier")
             if camera.model.isLocked {
                 Button("位置合わせ", action: align).buttonStyle(StreetControlStyle()).accessibilityIdentifier("street.align")

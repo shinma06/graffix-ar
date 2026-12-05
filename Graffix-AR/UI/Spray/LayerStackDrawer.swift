@@ -57,7 +57,7 @@ struct LayerStackDrawer: View {
                         .padding(10).background(StreetTheme.elevated, in: RoundedRectangle(cornerRadius: 13))
                         .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(studio.selected == layer.id ? StreetTheme.cyan : StreetTheme.hairline) }
                     }
-                }.accessibilityElement(children: .contain).accessibilityIdentifier("spray.layers.list")
+                }.accessibilityElement(children: .contain).accessibilityIdentifier("spray.layers.rows")
             }.padding(20)
         }
         .disabled(busy).presentationDragIndicator(.visible).presentationBackground(StreetTheme.inset)

@@ -73,10 +73,10 @@ W1-B は確保済みの容量と要求容量を照合し、W2-A は同じ GPU �
 | 場面・観測する操作 | 安定した accessibilityIdentifier |
 |---|---|
 | タブ移動 | `tab.street`、`tab.spray`、`tab.map`、`tab.feed` |
-| Street の面選択、補正、作品・リプレイ、反応、音楽、獲得、缶 | `street.{camera,permission,virtualWall,anchorTier,align,confirm,can}`、`street.piece.<id>`、`street.replay.{start,pause,seek,close}`、`street.{heart,fire,musicLink,claimDrop,claimStatus,creator}` |
+| Street の面選択、補正、作品・リプレイ、反応、音楽、獲得、缶 | `street.{camera,permission,virtualWall,anchorTier,align,confirm,can}`、`street.piece.<id>`、`street.replay.{start,pause,seek,close}`、`street.{heart,fire,musicLink,claimDrop,claimStatus,creator}`、シート内の獲得 `street.drop.claim`、位置補正確定 `street.align.apply` |
 | AR Photo / Reel | `capture.{photo,reel,start,stop,preview,creditArtist,creditTrack,occlusion,share,save,cancel}`。初期クレジットは両方 ON。共有前にプレビュー、キャンセルで一時ファイル削除 |
 | Spray の操作と選択 | `spray.{lock,virtualWall,trigger,pressure,tilt,shake,shakeRing,distance,flareReticle,capWheel,undo,redo,save}`、`spray.mode.<key>`、`spray.cap.<key>`、`spray.finish.<key>`、`spray.color.<key>`、`spray.{audio,haptics}` |
-| 層と仮想入力 | `spray.layers.{list,add}`、`spray.layer.<id>.{select,visible,forward,backward,remove}`、`spray.role.<key>`、`virtual.{pointer,distance,tilt,pressure,exit}`、`virtual.light.<key>`、`virtual.material.<key>` |
+| 層と仮想入力 | `spray.layers.{list,rows,add}`、`spray.layer.<id>.{select,visible,forward,backward,remove}`、`spray.role.<key>`、`virtual.{pointer,distance,tilt,pressure,exit}`、`virtual.light.<key>`、`virtual.material.<key>` |
 | Map の選択、地点・報酬・徒歩案内・通知 | `map.{list,filters,region,subscribe,unsubscribe}`、`map.filter.<key>`、`map.pin.<id>`、`map.row.<id>`、`map.spot.{detail,reward,window,walk,openStreet}` |
 | Feed、プロフィール、公開、Locker | `feed.{list,refresh,offline}`、`feed.item.<id>`、`feed.{replay,drop,profile}`、`profile.{name,verified,works,locker,publish,unpublish}`、`profile.link.<key>`、`profile.work.<id>`、`locker.reward.<id>`、`locker.{equip,source}` |
 | 作品詳細、Scene Lighting Preview、タイムラプス・動画 | `worksList.row.<id>`、`workDetail.mode`、`workDetail.scene.{lighting,material,distance,preview,caption}`、`workDetail.scene.wallColor.<id>`、`workDetail.timelapse.{preview,playPause,scrubber,speed,status,export,cancel,credit}` |
@@ -86,3 +86,5 @@ W1-B は確保済みの容量と要求容量を照合し、W2-A は同じ GPU �
 仮想入力のスライダーは VoiceOver の増減に対応。Scene と Virtual は Day/Dusk/Night × Concrete/Brick/MetalShutter。AR Reel は縦1080×1920、30 fps、最大30秒の H.264、権利確認済みのアプリ生成音のみ任意で含む。Timelapse MP4 は横1920×1080、30 fps、最大60秒、末尾45フレームは完成画。作品の縦横比を保ち余白を入れる。×1/2/4/8 再生・シーク、書出しの進捗・取消を備える。音楽リンクの再生音や周囲のマイク音を自動収録しない。
 
 Simulator は Debug 引数で専用ストア・固定時計・壁・照度・位置・人物マスク・共有先記録を注入する。Day/Night の画像、パッチ二面、音指令、獲得前後、動画のデコード結果を assert して xcresult に付ける。実写の壁、人物遮蔽、音・手応えの観察条件は[受入表](../verification/ACCEPTANCE_MATRIX.md)に従う。
+
+Street へ移る要求は WorkId と DROP シートを開く指定を持つ。要求は初期 Feed の範囲外も解決し、対象作品の読込が終わってから該当シートを表示する。仮想壁のドラッグは終点・解放を含む時刻順の入力列とし、同じ正方形に表示と入力を対応させる。

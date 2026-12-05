@@ -151,9 +151,11 @@ struct StudioWall: View {
                         .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
                             .onChanged { value in
                                 aim = value.location
-                                studio.virtual.aim(at: value.location, in: rect)
+                                studio.virtual.aim(at: value.location, in: rect, time: .now + .seconds(value.time.timeIntervalSinceNow))
                             }
-                            .onEnded { _ in studio.press(false) })
+                            .onEnded { value in
+                                studio.virtual.endAim(at: value.location, in: rect, time: .now + .seconds(value.time.timeIntervalSinceNow))
+                            })
                         .accessibilityElement().accessibilityLabel("仮想壁。指でなぞって描く")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction {

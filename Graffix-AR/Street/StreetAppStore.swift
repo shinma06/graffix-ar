@@ -266,8 +266,31 @@ final class StreetAppStore {
         publishFeed(try await catalog.feed(after: cursor))
     }
 
+    /// Map から直接開いた作品も通常の Feed と同じ反応状態を参照する。
+    func resolveFeedItem(_ id: WorkId) async throws -> FeedItemF {
+        while true {
+            if let item = globalFeed.first(where: { $0.workId == id }) { return item }
+            guard nextPage != nil else { throw CoreError.InvalidInput }
+            try Task.checkCancellation()
+            try await loadMoreFeed()
+        }
+    }
+
     private func publishFeed(_ update: StreetFeed) {
         if update.revision > feed.revision { feed = update }
+    }
+
+    func alignment(for id: WorkId) -> StreetAlignment {
+        guard let values = preferences.array(forKey: "street.alignment." + id) as? [Int], values.count == 3 else {
+            return StreetAlignment()
+        }
+        return StreetAlignment(horizontal: Double(values[0]) / 1000, vertical: Double(values[1]) / 1000,
+                               degrees: Double(values[2]) / 100)
+    }
+
+    func confirm(_ alignment: StreetAlignment, for id: WorkId) {
+        preferences.set([Int((alignment.horizontal * 1000).rounded()), Int((alignment.vertical * 1000).rounded()),
+                         Int((alignment.degrees * 100).rounded())], forKey: "street.alignment." + id)
     }
 
     func setFollowing(_ creator: CreatorId, enabled: Bool) {

@@ -92,7 +92,8 @@ pub struct Painter {
     pub start_ms: u32,
     pub deposited: bool,
     previous: Vec2,
-    remainder_ms: u32,
+    last_ms: u32,
+    flow_remainder: u32,
     seed: u32,
 }
 #[derive(Default)]
@@ -109,7 +110,8 @@ impl Painter {
             start_ms: now,
             deposited: false,
             previous: uv,
-            remainder_ms: 0,
+            last_ms: now,
+            flow_remainder: 0,
             seed: ordinal,
         }
     }
@@ -119,33 +121,10 @@ impl Painter {
             self.seed
         })
     }
-    pub fn advance(
-        &mut self,
-        uv: Vec2,
-        n: Nozzle,
-        now: u32,
-        dt: u32,
-        first: bool,
-        cells: &Cells,
-    ) -> Batch {
-        let mut batch = Batch::default();
-        if first {
-            self.sample(uv, n, now, cells, &mut batch)
-        } else {
-            let mut elapsed = 16 - self.remainder_ms;
-            while elapsed <= dt {
-                let point = self.previous + (uv - self.previous) * (elapsed as f32 / dt as f32);
-                self.sample(point, n, now - dt + elapsed, cells, &mut batch);
-                elapsed += 16;
-            }
-            self.remainder_ms = (self.remainder_ms + dt) % 16;
-        }
-        self.previous = uv;
-        batch
-    }
-    fn sample(&mut self, uv: Vec2, n: Nozzle, now: u32, cells: &Cells, b: &mut Batch) {
+    pub fn advance(&mut self, uv: Vec2, n: Nozzle, now: u32, first: bool, cells: &Cells) -> Batch {
         let cap = n.cap as u8;
-        b.flow = spray_deposition(
+        let shape = spray_flare_cone(n.distance_mm, n.tilt_mdeg, cap);
+        let flow = spray_deposition(
             n.distance_mm,
             n.speed_mm_s,
             n.pressure,
@@ -153,12 +132,67 @@ impl Painter {
             cap,
             n.assisted,
         );
-        b.gain = spray_distance_gain(n.distance_mm);
-        if b.flow == 0 {
+        let mut batch = Batch::default();
+        let elapsed = now - self.last_ms;
+        let minor_mm = shape.side_mm.min(shape.up_mm).min(shape.down_mm);
+        let spacing_mm = (0.35 * f32::from(minor_mm)).max(2.);
+        let distance_mm = (uv - self.previous).len() * 1000.;
+        let time_steps = elapsed / 16;
+        let distance_steps = (distance_mm / spacing_mm).ceil() as u32;
+        let spatial = distance_mm >= spacing_mm && distance_steps > time_steps;
+        if !first && (elapsed == 0 || (!spatial && time_steps == 0)) {
+            return batch;
+        }
+        // Preserve the 16 ms clock when slow. Moving across a footprint can flush a
+        // fractional interval; its mass, including the integer remainder, is conserved.
+        let (steps, covered_ms) = if first {
+            (1, 0)
+        } else if spatial {
+            (distance_steps.min(64), elapsed)
+        } else {
+            (time_steps, time_steps * 16)
+        };
+        let weighted = u32::from(flow) * covered_ms + self.flow_remainder;
+        let mass = if first {
+            u32::from(flow)
+        } else {
+            weighted / 16
+        };
+        if !first {
+            self.flow_remainder = weighted % 16;
+        }
+        let start = self.previous;
+        let delta = uv - start;
+        batch.flow = flow;
+        batch.gain = spray_distance_gain(n.distance_mm);
+        for i in 1..=steps {
+            let fraction = if first {
+                1.
+            } else {
+                (covered_ms as f32 / elapsed as f32) * (i as f32 / steps as f32)
+            };
+            let point = start + delta * fraction;
+            let at = self.last_ms + covered_ms * i / steps;
+            let dose = (mass * i / steps - mass * (i - 1) / steps) as u16;
+            self.sample(point, n, at, (shape, dose), cells, &mut batch);
+            self.previous = point;
+        }
+        self.last_ms += covered_ms;
+        batch
+    }
+    fn sample(
+        &mut self,
+        uv: Vec2,
+        n: Nozzle,
+        now: u32,
+        (shape, dose): (Cone, u16),
+        cells: &Cells,
+        b: &mut Batch,
+    ) {
+        if dose == 0 {
             return;
         }
         let words = self.words();
-        let shape = spray_flare_cone(n.distance_mm, n.tilt_mdeg, cap);
         let dab = MarkF {
             kind: MarkKindF::Dab,
             offset_ms: now - self.start_ms,
@@ -167,7 +201,7 @@ impl Painter {
             side_mm: shape.side_mm,
             up_mm: shape.up_mm,
             down_mm: shape.down_mm,
-            flow_bps: b.flow,
+            flow_bps: dose,
             softness_bps: (1500 + 2 * n.distance_mm.clamp(100, 3000)) as u16,
         };
         let key = cell(n.layer, uv);
@@ -177,7 +211,7 @@ impl Painter {
             .or_else(|| cells.get(&key))
             .copied()
             .unwrap_or_default();
-        let step = spray_drip_step(previous, b.flow, n.distance_mm, now.saturating_sub(time));
+        let step = spray_drip_step(previous, dose, n.distance_mm, now.saturating_sub(time));
         b.cells.insert(key, (step.remainder, now));
         b.marks.push(dab);
         b.dabs += 1;
@@ -202,11 +236,11 @@ impl Painter {
                 side_mm: 1,
                 up_mm: 1,
                 down_mm: 1,
-                flow_bps: b.flow / 12,
+                flow_bps: dose / 12,
                 softness_bps: 0,
                 ..dab
             };
-            if mist.u_m.abs() <= 1000. && mist.v_m.abs() <= 1000. {
+            if mist.flow_bps > 0 && mist.u_m.abs() <= 1000. && mist.v_m.abs() <= 1000. {
                 b.marks.push(mist)
             }
         }
@@ -220,7 +254,7 @@ mod tests {
         for (speed, distance, count, expected) in [
             (150, 200, 17, (1, 5232)),
             (500, 200, 5, (0, 8607)),
-            (500, 120, 5, (1, 26522)),
+            (500, 120, 5, (1, 26514)),
             (500, 400, 5, (0, 1572)),
         ] {
             let n = Nozzle {
@@ -237,13 +271,12 @@ mod tests {
             let mut cells = Cells::new();
             let mut drips = 0;
             for i in 0..count {
-                let mut b = Batch::default();
-                p.sample(
+                let b = p.advance(
                     Vec2::new((speed * i * 16) as f32 * 0.000001, 0.),
                     n,
                     i * 16,
+                    i == 0,
                     &cells,
-                    &mut b,
                 );
                 drips += b.marks.iter().filter(|m| m.kind == MarkKindF::Drip).count();
                 cells.extend(b.cells);
@@ -251,6 +284,82 @@ mod tests {
             assert_eq!((drips, cells[&(LayerId::BASE, 0, 0)].0), expected);
         }
     }
+    #[test]
+    fn fast_strokes_conserve_dose_and_cover_every_centerline_pixel_for_every_cap() {
+        use crate::live::{LiveRaster, Update};
+        for cap in SprayCapF::ALL {
+            for points_per_second in [250., 700., 1500.] {
+                let speed = points_per_second * 2000. / 402.;
+                let nozzle = Nozzle {
+                    distance_mm: 300,
+                    tilt_mdeg: 0,
+                    speed_mm_s: speed as u32,
+                    pressure: 10000,
+                    shake: 10000,
+                    cap,
+                    assisted: false,
+                    layer: LayerId::BASE,
+                };
+                let origin = Vec2::new(-0.6, 0.);
+                let mut p = Painter::begin(17, origin, 0);
+                let mut cells = Cells::new();
+                let mut marks = Vec::new();
+                for i in 0..=8 {
+                    let x = origin.x + speed * (16 * i) as f32 / 1e6;
+                    let batch = p.advance(Vec2::new(x, 0.), nozzle, i * 16, i == 0, &cells);
+                    let dose: u32 = batch
+                        .marks
+                        .iter()
+                        .filter(|m| m.kind == MarkKindF::Dab)
+                        .map(|m| u32::from(m.flow_bps))
+                        .sum();
+                    assert_eq!(dose, u32::from(batch.flow));
+                    cells.extend(batch.cells);
+                    marks.extend(batch.marks);
+                }
+                let dabs: Vec<_> = marks.iter().filter(|m| m.kind == MarkKindF::Dab).collect();
+                for pair in dabs.windows(2) {
+                    assert!(
+                        (pair[1].u_m - pair[0].u_m) * 1000. <= 0.5 * f32::from(pair[0].side_mm),
+                        "{cap:?} at {points_per_second} pt/s"
+                    );
+                }
+                let end = dabs.last().unwrap().u_m;
+                let doc = Drawing {
+                    layers: vec![Drawing::base_layer()],
+                    strokes: vec![std::sync::Arc::new(StrokeF {
+                        cap,
+                        color: ColorF {
+                            r: 255,
+                            g: 255,
+                            b: 255,
+                            a: 255,
+                        },
+                        layer_id: LayerId::BASE,
+                        start_ms: 0,
+                        marks,
+                    })],
+                    canvas_ms: 128,
+                    ..Drawing::default()
+                };
+                let mut raster = LiveRaster::default();
+                raster.update(&doc, Update::Rebuild, 0).unwrap();
+                for x in 0..=((end - origin.x) * 1000.) as u32 {
+                    let pixel = raster.sample(
+                        LayerId::BASE,
+                        Vec2::new(origin.x + x as f32 / 1000., 0.),
+                        128,
+                    );
+                    assert!(
+                        pixel.is_some_and(|(color, _)| color[3] > 0),
+                        "{cap:?} {points_per_second} pt/s at {x} mm"
+                    );
+                }
+                assert_eq!(restore_cells(&doc, usize::MAX).unwrap(), cells);
+            }
+        }
+    }
+
     #[test]
     fn first_two_sprays_consume_eight_words_each_with_fixed_drip_and_mist_offsets() {
         let origin = Vec2::new(0., 0.);
@@ -269,7 +378,7 @@ mod tests {
         for (time, drip_width, offsets) in
             [(0, 2, [(8, -18), (19, -17)]), (16, 3, [(17, -8), (6, -6)])]
         {
-            let batch = painter.advance(origin, nozzle, time, 16, time == 0, &cells);
+            let batch = painter.advance(origin, nozzle, time, time == 0, &cells);
             let [dab, drip, mist_a, mist_b] = batch.marks.as_slice() else {
                 panic!("expected four marks")
             };

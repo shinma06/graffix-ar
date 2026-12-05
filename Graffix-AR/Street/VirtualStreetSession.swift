@@ -172,7 +172,16 @@ final class VirtualStreetSession {
 
     private let wall: VirtualWall
     @ObservationIgnored private var connection: UUID?
-    @ObservationIgnored private var pointer: (point: CGPoint, rect: CGRect)?
+    private struct Touch {
+        let point: CGPoint
+        let rect: CGRect
+        let time: ContinuousClock.Instant
+        let pressed: Bool
+    }
+    @ObservationIgnored private var touches: [Touch] = []
+    @ObservationIgnored private var lastTouch: Touch?
+    @ObservationIgnored private var deliveringTouches = false
+    @ObservationIgnored private var drained: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private weak var output: (any SensoryOutputSink)?
 
     init() {
@@ -191,10 +200,72 @@ final class VirtualStreetSession {
 
     func shake() { wall.engine.shake() }
 
-    func aim(at point: CGPoint, in rect: CGRect) {
-        pointer = (point, rect)
-        let inside = rect.contains(point)
-        if can.spraying != inside { can.spraying = inside }
+    func aim(at point: CGPoint, in rect: CGRect, time: ContinuousClock.Instant = .now) {
+        enqueue(point, in: rect, time: time, pressed: rect.contains(point))
+    }
+
+    func endAim(at point: CGPoint, in rect: CGRect, time: ContinuousClock.Instant = .now) {
+        aim(at: point, in: rect, time: time)
+        releaseAim(time: time)
+    }
+
+    func releaseAim(time: ContinuousClock.Instant = .now) {
+        guard let last = touches.last ?? lastTouch, last.pressed else { return }
+        enqueue(last.point, in: last.rect, time: time, pressed: false)
+    }
+
+    private func enqueue(_ point: CGPoint, in rect: CGRect, time: ContinuousClock.Instant, pressed: Bool) {
+        let last = touches.last ?? lastTouch
+        guard last?.point != point || last?.rect != rect || last?.pressed != pressed else { return }
+        touches.append(Touch(point: point, rect: rect, time: max(time, last?.time ?? time), pressed: pressed))
+    }
+
+    private func inputs(through now: ContinuousClock.Instant) -> [(ContinuousClock.Instant, VirtualCanInput)] {
+        let ready = touches.prefix { $0.time <= now }
+        var result: [(ContinuousClock.Instant, VirtualCanInput)] = []
+        for touch in ready {
+            var input = can
+            input.spraying = touch.pressed
+            input.aim(at: touch.point, in: touch.rect)
+            result.append((touch.time, input))
+            lastTouch = touch
+        }
+        touches.removeFirst(ready.count)
+        // 指が止まったら最後の点で噴射を続ける。移動中はタッチの時刻だけで進める。
+        if let lastTouch, lastTouch.pressed {
+            if touches.isEmpty && now - lastTouch.time >= .milliseconds(50) {
+                var input = can
+                input.spraying = true
+                input.aim(at: lastTouch.point, in: lastTouch.rect)
+                result.append((now - .milliseconds(16), input))
+            }
+        } else {
+            var input = can
+            if let lastTouch { input.aim(at: lastTouch.point, in: lastTouch.rect) }
+            result.append((now, input))
+        }
+        return result
+    }
+
+    private func clearInput() {
+        touches.removeAll(keepingCapacity: true)
+        lastTouch = nil
+        can.spraying = false
+    }
+
+    /// Undo と保存は、指を離すまでの入力が Core に届いてから実行する。
+    private func finishTouches() async {
+        releaseAim()
+        guard isRunning, deliveringTouches || !touches.isEmpty else { return }
+        await withCheckedContinuation { drained.append($0) }
+    }
+
+    private func didDeliverTouches() {
+        deliveringTouches = false
+        guard touches.isEmpty else { return }
+        let waiters = drained
+        drained.removeAll(keepingCapacity: true)
+        for waiter in waiters { waiter.resume() }
     }
 
     func shake(impulseBps: UInt16) {
@@ -202,6 +273,8 @@ final class VirtualStreetSession {
     }
 
     func edit(_ operation: VirtualLayerEdit) async throws {
+        await finishTouches()
+        try Task.checkCancellation()
         let state = try await wall.edit(operation, can: can)
         layers = state.layers
         selectedLayerId = state.selected
@@ -215,7 +288,8 @@ final class VirtualStreetSession {
     }
 
     /// 画面の .task から実行する。処理が遅れた場合は追いつき用の tick を積まない。
-    func run(surface: any WallSurfaceSink, sensory: any SensoryOutputSink = StreetSensoryOutput()) async throws {
+    func run(surface: any WallSurfaceSink, sensory: any SensoryOutputSink = StreetSensoryOutput(),
+             onError: (any Error) -> Void = { _ in }) async throws {
         stop()
         let id = UUID()
         connection = id
@@ -229,44 +303,62 @@ final class VirtualStreetSession {
         var revision: UInt64?
         var view: WallViewF?
         var startSensory = true
+        var reportedFailure = false
         while connection == id {
             try Task.checkCancellation()
             let start = clock.now
-            var input = can
-            if let pointer { input.aim(at: pointer.point, in: pointer.rect) }
-            let (frame, snapshot) = try await wall.tick(
-                input, dt: Float(previous.duration(to: start).secondsValue),
-                previousRevision: revision, previousView: view)
-            guard connection == id else { return }
-            try Task.checkCancellation()
             do {
-                try surface.present(frame, replacingWith: snapshot)
-                revision = frame.revision
-                view = frame.view
-                if flareCone != frame.flareCone { flareCone = frame.flareCone }
-                if selectedLayerId != frame.selectedLayerId { selectedLayerId = frame.selectedLayerId }
-                if layers != frame.layers { layers = frame.layers }
-                let charge = Int((frame.spray.shakeLevel * 100).rounded())
-                if charge != shakePercent { shakePercent = charge }
-                let undo = wall.engine.canUndo(), redo = wall.engine.canRedo()
-                if canUndo != undo { canUndo = undo }
-                if canRedo != redo { canRedo = redo }
-                if startSensory {
-                    sensory.start(onImpulse: { [weak self] in self?.shake(impulseBps: $0) }, onReset: { [weak self] in
-                        self?.can.spraying = false
-                        self?.wall.engine.stopSensory()
-                    })
-                    startSensory = false
+                deliveringTouches = !touches.isEmpty
+                defer { if connection == id { didDeliverTouches() } }
+                for (time, input) in inputs(through: start) {
+                    let end = max(time, previous)
+                    let (frame, snapshot) = try await wall.tick(
+                        input, dt: Float(previous.duration(to: end).secondsValue),
+                        previousRevision: revision, previousView: view)
+                    previous = end
+                    guard connection == id else { return }
+                    try Task.checkCancellation()
+                    do {
+                        try surface.present(frame, replacingWith: snapshot)
+                    } catch {
+                        if snapshot != nil { throw error }
+                        revision = nil
+                        continue
+                    }
+                    revision = frame.revision
+                    view = frame.view
+                    if flareCone != frame.flareCone { flareCone = frame.flareCone }
+                    if selectedLayerId != frame.selectedLayerId { selectedLayerId = frame.selectedLayerId }
+                    if layers != frame.layers { layers = frame.layers }
+                    let charge = Int((frame.spray.shakeLevel * 100).rounded())
+                    if charge != shakePercent { shakePercent = charge }
+                    let undo = wall.engine.canUndo(), redo = wall.engine.canRedo()
+                    if canUndo != undo { canUndo = undo }
+                    if canRedo != redo { canRedo = redo }
+                    if startSensory {
+                        sensory.start(onImpulse: { [weak self] in self?.shake(impulseBps: $0) }, onReset: { [weak self] in
+                            self?.clearInput()
+                            self?.wall.engine.stopSensory()
+                        })
+                        startSensory = false
+                    }
+                    sensory.play(frame.audio, sharpness: frame.spray.density)
+                    reportedFailure = false
                 }
-                sensory.play(frame.audio, sharpness: frame.spray.density)
             } catch {
-                // 拒否された差分を破棄し、次の tick と不可分な全面同期を取得する。
+                guard connection == id, !Task.isCancelled else { return }
+                if !reportedFailure { onError(error) }
+                reportedFailure = true
+                clearInput()
+                didDeliverTouches()
+                wall.engine.stopSensory()
                 sensory.stop()
                 startSensory = true
-                if snapshot != nil { throw error }
                 revision = nil
+                previous = start
+                try await clock.sleep(for: .milliseconds(80))
+                continue
             }
-            previous = start
             try await clock.sleep(until: start + .nanoseconds(16_666_667))
         }
     }
@@ -274,7 +366,8 @@ final class VirtualStreetSession {
     func stop() {
         connection = nil
         isRunning = false
-        can.spraying = false
+        clearInput()
+        didDeliverTouches()
         wall.engine.stopSensory()
         output?.stop()
         output = nil
@@ -282,6 +375,8 @@ final class VirtualStreetSession {
 
     @discardableResult
     func save(title: String, to store: StreetAppStore) async throws -> LocalWorkRecord {
+        await finishTouches()
+        try Task.checkCancellation()
         let bytes = try await wall.canvas(title: title)
         return try store.saveDraft(bytes: bytes, title: title)
     }

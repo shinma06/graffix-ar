@@ -71,6 +71,21 @@ fn wall_tracking_and_atomic_corrupt_load() {
     assert!(e.tick(i).unwrap().locked_wall_id.is_none());
 }
 #[test]
+fn a_new_press_at_a_distant_wall_point_starts_at_zero_speed() {
+    let e = locked_at(0.3);
+    e.set_mode(SprayModeF::Real);
+    let mut released = input(false, 16);
+    released.ray_origin.x = -0.6;
+    e.tick(released).unwrap();
+    e.shake_with_impulse(10_000);
+    let mut frame = input(true, 16);
+    frame.ray_origin.x = 0.6;
+    e.tick(frame).unwrap();
+    let first = e.canvas_snapshot().strokes[0].marks[0];
+    assert_eq!(first.flow_bps, 4444);
+}
+
+#[test]
 fn controlled_passes_produce_calibrated_drips_through_the_engine() {
     for (speed_mm_s, distance_m, samples, expected) in [
         (500, 0.2, 5, 0),
@@ -89,7 +104,8 @@ fn controlled_passes_produce_calibrated_drips_through_the_engine() {
             e.shake_with_impulse(8);
             let mut frame = input(true, 16);
             frame.ray_origin.y = i as f32 * step_m;
-            assert_eq!(e.tick(frame).unwrap().dabs_added, 1);
+            let dabs = e.tick(frame).unwrap().dabs_added;
+            assert_eq!(dabs, if i > 0 && distance_m == 0.12 { 2 } else { 1 });
         }
         let snapshot = e.canvas_snapshot();
         let drips = snapshot.strokes[0]
@@ -227,7 +243,7 @@ fn layer_capacity_and_timed_wall_replay() {
     let mut i = input(true, 100);
     i.ray_origin.x = 0.08;
     let end = e.tick(i).unwrap();
-    assert_eq!(end.dabs_added, 6);
+    assert_eq!(end.dabs_added, 7);
     let id = WorkId::try_from("piece".to_string()).unwrap();
     let w = SavedWork::new(e.serialize_canvas().unwrap()).unwrap();
     let last = w.wall_replay_frame(id.clone(), u32::MAX).unwrap();

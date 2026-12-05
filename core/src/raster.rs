@@ -154,12 +154,22 @@ pub fn clamp_premultiplied(rgb: [u8; 3], alpha: u8) -> [u8; 4] {
         alpha,
     ]
 }
-pub fn over(dst: [u8; 4], paint: Paint, alpha: f32) -> [u8; 4] {
+/// Subpixel deposits may be individually smaller than one RGBA8 level.
+pub fn over(dst: [u16; 4], paint: Paint, alpha: f32) -> [u16; 4] {
     let a = (alpha * paint.alpha).clamp(0., 1.);
-    let rgb = std::array::from_fn(|i| {
-        (paint.rgb[i] * 255. * a + f32::from(dst[i]) * (1. - a)).round() as u8
-    });
-    clamp_premultiplied(rgb, (255. * a + f32::from(dst[3]) * (1. - a)).round() as u8)
+    std::array::from_fn(|i| {
+        let source = if i == 3 { 1. } else { paint.rgb[i] };
+        (source * 65535. * a + f32::from(dst[i]) * (1. - a)).round() as u16
+    })
+}
+pub fn rgba8(color: [u16; 4]) -> [u8; 4] {
+    // A thin pigment film has visible optical coverage even when its deposited mass
+    // is below one output level. Apply the monotone toe once, after all deposits.
+    let a = f32::from(color[3]) / 65535.;
+    let thin = (1. - a / 0.08).max(0.);
+    let gain = 1. + 2. * thin * thin;
+    let [r, g, b, a] = color.map(|v| (f32::from(v) * gain / 257.).round() as u8);
+    clamp_premultiplied([r, g, b], a)
 }
 #[cfg(kani)]
 mod proofs {

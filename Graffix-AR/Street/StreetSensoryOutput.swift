@@ -10,22 +10,21 @@ final class StreetSensoryOutput: SensoryOutputSink {
     }
 
     func start(onImpulse: @escaping (UInt16) -> Void, onReset: @escaping () -> Void) {
-        feedback.onReset = onReset
         motion.onImpulse = { [weak feedback] impulse in
-            if feedback?.isRunning == true { onImpulse(impulse) }
+            if feedback?.source == .virtual && feedback?.isRunning == true { onImpulse(impulse) }
         }
-        feedback.activate()
+        feedback.activate(for: .virtual, onReset: onReset)
         motion.start()
     }
 
     func play(_ audio: AudioSensoryF, sharpness: Float) {
+        guard feedback.source == .virtual else { return }
         feedback.apply(audio, sharpness: sharpness)
     }
 
     func stop() {
         motion.stop()
         motion.onImpulse = nil
-        feedback.onReset = nil
-        feedback.deactivate()
+        feedback.deactivate(for: .virtual)
     }
 }

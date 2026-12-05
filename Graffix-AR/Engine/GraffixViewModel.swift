@@ -90,13 +90,8 @@ final class GraffixViewModel {
         engine.setPreset(preset: preset)
         engine.setCap(cap: cap)
         motion.onImpulse = { [weak self] impulse in
-            guard let self, feedback.isRunning else { return }
+            guard let self, feedback.source == .ar, feedback.isRunning else { return }
             engine.shakeWithImpulse(impulseBps: impulse)
-        }
-        feedback.onReset = { [weak self] in
-            self?.sprayInput.invalidate()
-            self?.spraying = false
-            self?.engine.stopSensory()
         }
     }
 
@@ -150,7 +145,7 @@ final class GraffixViewModel {
         wallCount = engine.wallCount()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
-        if inputGeneration == nil || inputGeneration == sprayInput.snapshot.generation {
+        if feedback.source == .ar, inputGeneration == nil || inputGeneration == sprayInput.snapshot.generation {
             feedback.apply(out.audio, sharpness: out.spray.density)
         }
         renderer?.update(out, engine: engine)
@@ -168,7 +163,7 @@ final class GraffixViewModel {
     }
 
     func unlock() {
-        feedback.reset()
+        resetARFeedback()
         engine.unlock()
     }
 
@@ -200,14 +195,22 @@ final class GraffixViewModel {
 
     // MARK: - 缶を振る (shake detection)
 
+    func resetARFeedback() {
+        if feedback.source == .ar { feedback.reset() }
+    }
+
     func startShakeDetection() {
-        feedback.activate()
+        feedback.activate(for: .ar) { [weak self] in
+            self?.sprayInput.invalidate()
+            self?.spraying = false
+            self?.engine.stopSensory()
+        }
         motion.start()
     }
 
     func stopShakeDetection() {
         motion.stop()
-        feedback.deactivate()
+        feedback.deactivate(for: .ar)
     }
 
 }

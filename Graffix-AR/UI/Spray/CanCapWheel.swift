@@ -57,22 +57,20 @@ struct CanCapWheel: View {
                     }
                 }
                 Text("インク").font(.headline)
-                ScrollView(.horizontal) {
-                    HStack(spacing: 2) {
-                        if let reward = studio.reward {
-                            swatch(Color(ink: reward.color), label: reward.title, id: "reward",
-                                   selected: studio.virtual.can.customColor == reward.color) {
-                                Task { do { try await studio.equip(reward) } catch { studio.error = error.streetMessage } }
-                            }
-                        }
-                        ForEach(supportedSprayColors(), id: \.id) { ink in
-                            swatch(Color(ink: ink.rgba), label: ink.id.label, id: String(describing: ink.id).lowercased(),
-                                   selected: studio.virtual.can.customColor == nil && studio.virtual.can.color == ink.id) {
-                                studio.choose(ink.id)
-                            }
+                LazyVGrid(columns: [.init(.adaptive(minimum: 48, maximum: 60))], alignment: .leading, spacing: 4) {
+                    if let reward = studio.reward {
+                        swatch(Color(ink: reward.color), label: reward.title, id: "reward",
+                               selected: studio.virtual.can.customColor == reward.color) {
+                            Task { do { try await studio.equip(reward) } catch { studio.error = error.streetMessage } }
                         }
                     }
-                }.scrollIndicators(.hidden)
+                    ForEach(supportedSprayColors(), id: \.id) { ink in
+                        swatch(Color(ink: ink.rgba), label: ink.id.label, id: String(describing: ink.id).lowercased(),
+                               selected: studio.virtual.can.customColor == nil && studio.virtual.can.color == ink.id) {
+                            studio.choose(ink.id)
+                        }
+                    }
+                }
             }
         }
     }
@@ -82,7 +80,7 @@ struct CanCapWheel: View {
             Circle().fill(color).frame(width: 27, height: 27)
                 .overlay { Circle().stroke(StreetTheme.chrome.opacity(0.6)) }
                 .padding(5).overlay { if selected { Circle().strokeBorder(StreetTheme.cyan, lineWidth: 2) } }
-                .frame(minWidth: 44, minHeight: 44)
+                .frame(width: 48, height: 48).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(label).accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("spray.color." + id)
     }

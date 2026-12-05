@@ -4,8 +4,17 @@ import SwiftUI
 @MainActor @Observable
 final class SprayStudio {
     let virtual = VirtualStreetSession()
-    let sensory = StreetSensoryOutput()
-    let camera = StreetCamera()
+    let sensory: StreetSensoryOutput
+    let camera: StreetCamera
+    private var equippedInk: RewardF?
+    private var equippedCap: RewardF?
+    private var pendingCameraFinish: FinishF?
+
+    init() {
+        let camera = StreetCamera()
+        self.camera = camera
+        sensory = StreetSensoryOutput(feedback: camera.model.feedback)
+    }
     private(set) var surface: StreetWallSurface?
     private(set) var reward: RewardF?
     var light: SceneLightingF = .day {
@@ -13,10 +22,10 @@ final class SprayStudio {
     }
     var error: String?
     var audio = true {
-        didSet { sensory.feedback.audioEnabled = audio; camera.model.feedback.audioEnabled = audio }
+        didSet { sensory.feedback.audioEnabled = audio }
     }
     var haptics = true {
-        didSet { sensory.feedback.hapticsEnabled = haptics; camera.model.feedback.hapticsEnabled = haptics }
+        didSet { sensory.feedback.hapticsEnabled = haptics }
     }
 
     var layers: [LayerF] { camera.isLive ? camera.model.layers : virtual.layers }
@@ -29,10 +38,11 @@ final class SprayStudio {
         do {
             if camera.isLive {
                 try syncCameraCan()
+                applyPendingCameraFinish()
                 camera.model.startShakeDetection()
             } else {
                 if surface == nil { surface = try StreetWallSurface() }
-                if let surface { try await virtual.run(surface: surface, sensory: sensory) }
+                if let surface { try await virtual.run(surface: surface, sensory: sensory) { self.error = $0.streetMessage } }
             }
         } catch where Task.isCancelled {}
         catch { self.error = error.streetMessage }
@@ -50,7 +60,10 @@ final class SprayStudio {
 
     func press(_ pressed: Bool) {
         if camera.isLive { camera.model.spraying = pressed && camera.model.trackingWall }
-        else { virtual.can.spraying = pressed }
+        else {
+            if !pressed { virtual.releaseAim() }
+            virtual.can.spraying = pressed
+        }
     }
 
     func edit(_ action: VirtualLayerEdit) async throws {
@@ -84,12 +97,35 @@ final class SprayStudio {
     }
 
     func equip(_ reward: RewardF) async throws {
-        try await virtual.equip(reward)
-        self.reward = reward
+        try await applyEquipment(ink: reward.kind == .ink ? reward : equippedInk,
+                                 cap: reward.kind == .cap ? reward : equippedCap)
+    }
+
+    func restore(from locker: LockerF) async throws {
+        let rewards = locker.items.filter(\.equipped).map(\.reward)
+        try await applyEquipment(ink: rewards.first { $0.kind == .ink }, cap: rewards.first { $0.kind == .cap })
+    }
+
+    private func applyEquipment(ink: RewardF?, cap: RewardF?) async throws {
+        guard let pigment = ink ?? cap else { return }
+        try await virtual.equip(pigment)
+        if let cap { virtual.can.cap = cap.cap }
+        pendingCameraFinish = pigment.finish
         if camera.isLive {
-            try camera.model.engine.applyLayerEdit(.finish(reward.finish))
             try syncCameraCan()
+            applyPendingCameraFinish()
         }
+        equippedInk = ink
+        equippedCap = cap
+        reward = pigment
+    }
+
+    func applyPendingCameraFinish() {
+        guard let pendingCameraFinish, camera.model.isLocked else { return }
+        do {
+            try camera.model.engine.applyLayerEdit(.finish(pendingCameraFinish))
+            self.pendingCameraFinish = nil
+        } catch { self.error = error.streetMessage }
     }
 
     private func syncCameraCan() throws {

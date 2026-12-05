@@ -40,12 +40,12 @@ struct StreetDropSheet: View {
                     Text((receipt?.decision ?? gallery.piece?.dropStatus)?.label ?? "開催状況を確認中")
                         .font(.headline).accessibilityIdentifier("street.claimStatus")
                 }
-                if let receipt, receipt.rewardId != nil {
+                if receipt?.rewardId != nil || gallery.piece?.dropStatus == .alreadyClaimed {
                     Button { run {
                         let reward = try await store.equip(drop.reward.id)
                         try await onEquip(reward)
                         dismiss()
-                    } } label: { Label("獲得した道具で Spray", systemImage: "paintbrush.pointed.fill") }
+                    } } label: { Label("装備して Spray", systemImage: "paintbrush.pointed.fill") }
                         .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan, filled: true))
                         .accessibilityIdentifier("locker.equip")
                 } else {
@@ -67,7 +67,7 @@ struct StreetDropSheet: View {
                         try await gallery.refresh(store: store)
                     } } label: { Label("DROP を獲得", systemImage: "shippingbox.fill") }
                         .buttonStyle(StreetControlStyle(tint: StreetTheme.magenta, filled: true))
-                        .accessibilityIdentifier("street.claimDrop")
+                        .accessibilityIdentifier("street.drop.claim")
                 }
             }.padding(22).disabled(busy)
         }

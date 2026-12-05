@@ -1,10 +1,18 @@
 import SwiftUI
 
+struct StreetTarget: Equatable {
+    let workId: WorkId
+    let openDropSheet: Bool
+}
+
 @MainActor @Observable
 final class StreetNavigation {
     enum Tab: Int { case street, spray, map, feed }
     var tab = Tab.street
     var mapFocus: MapSpotF?
+    var streetTarget: StreetTarget? {
+        didSet { if streetTarget != nil { tab = .street } }
+    }
     let studio = SprayStudio()
 
     func openInSpray(wallStyle: StreetWallStyle, reward: RewardF?) async throws {
@@ -20,6 +28,7 @@ struct RootView: View {
     @State private var navigation = StreetNavigation()
     @State private var message: String?
     @State private var attempt = 0
+    @State private var restoreError: String?
 
     var body: some View {
         Group {
@@ -56,14 +65,12 @@ struct RootView: View {
                 #else
                 opened = try await StreetAppStore.open()
                 #endif
-                let equipped = opened.locker.items.filter(\.equipped).map(\.reward)
-                if let ink = equipped.first(where: { $0.kind == .ink }) ?? equipped.first {
-                    try await navigation.studio.equip(ink)
-                }
-                if let cap = equipped.first(where: { $0.kind == .cap }) { navigation.studio.choose(cap.cap) }
                 appStore = opened
+                do { try await navigation.studio.restore(from: opened.locker) }
+                catch { restoreError = error.streetMessage }
             } catch { message = error.streetMessage }
         }
+        .streetError($restoreError)
     }
 }
 
@@ -82,7 +89,7 @@ private struct StreetTabs: UIViewControllerRepresentable {
         tabs.tabBar.unselectedItemTintColor = UIColor(StreetTheme.chrome)
         tabs.delegate = context.coordinator
         let route = navigation
-        let street = StreetScreen(store: store, camera: route.studio.camera, openInSpray: route.openInSpray)
+        let street = StreetScreen(store: store, navigation: route, camera: route.studio.camera, openInSpray: route.openInSpray)
         let spray = SprayScreen(store: store, studio: route.studio)
         let map = MapScreen(worksStore: store.works, location: LocationService(), workPinProvider: CatalogWorkPinProvider(),
                             focusRequest: Bindable(route).mapFocus)

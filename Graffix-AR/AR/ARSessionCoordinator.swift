@@ -38,8 +38,7 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
     /// Previous frame timestamp, for the per-tick dt the core needs
     /// (hand speed, dwell stamping, shake decay).
     private var lastFrameTimestamp: TimeInterval?
-    private var retryAfter: TimeInterval = 0
-    private var retryDelay: TimeInterval = 0.05
+    private var retry = ARFrameRetry()
 
     init(engine: Engine, sprayInput: SprayInput) {
         self.engine = engine
@@ -104,7 +103,7 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard frame.timestamp >= retryAfter else { return }
+        guard retry.allows(frame.timestamp) else { return }
         let camera = frame.camera.transform
         let camPos = SIMD3<Float>(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
         // ARKit camera looks down local -Z; forward = -(column 2).
@@ -145,13 +144,10 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
             sunElevationMdeg: nil
         )
         guard let output = try? engine.tick(input: input) else {
-            if retryAfter == 0 { resetFeedback() }
-            retryAfter = frame.timestamp + retryDelay
-            retryDelay = min(1, retryDelay * 2)
+            if retry.failed(at: frame.timestamp) { resetFeedback() }
             return
         }
-        retryAfter = 0
-        retryDelay = 0.05
+        retry = ARFrameRetry()
         pendingUpserts.removeAll(keepingCapacity: true)
         pendingRemovals.removeAll(keepingCapacity: true)
         let planesSnapshot = planesByID
@@ -179,7 +175,7 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
     private func resetFeedback() {
         sprayInput.invalidate()
         engine.stopSensory()
-        Task { @MainActor [weak self] in self?.viewModel?.feedback.reset() }
+        Task { @MainActor [weak self] in self?.viewModel?.resetARFeedback() }
     }
 
     // MARK: - Plane conversion (pure data shuffling, no spray math)
@@ -259,4 +255,19 @@ final class ARSessionCoordinator: NSObject, ARSessionDelegate, @unchecked Sendab
 
 private func vec3(_ v: SIMD3<Float>) -> Vec3F {
     Vec3F(x: v.x, y: v.y, z: v.z)
+}
+
+/// ARKit のフレーム時計で再試行を制御する。初回の失敗時だけ出力を止める。
+struct ARFrameRetry {
+    private var after: TimeInterval = 0
+    private var delay: TimeInterval = 0.05
+
+    func allows(_ time: TimeInterval) -> Bool { time >= after }
+
+    mutating func failed(at time: TimeInterval) -> Bool {
+        let first = after == 0
+        after = time + delay
+        delay = min(1, delay * 2)
+        return first
+    }
 }
