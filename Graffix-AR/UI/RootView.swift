@@ -3,6 +3,7 @@ import SwiftUI
 struct StreetTarget: Equatable {
     let workId: WorkId
     let openDropSheet: Bool
+    var startReplay = false
 }
 
 @MainActor @Observable
@@ -96,7 +97,7 @@ private struct StreetTabs: UIViewControllerRepresentable {
             route.streetTarget = StreetTarget(workId: drop.workId, openDropSheet: true)
         })
         let feed = FeedProfileScreen(store: store, onOpenWorkInStreet: { item in
-            route.streetTarget = StreetTarget(workId: item.workId, openDropSheet: false)
+            route.streetTarget = StreetTarget(workId: item.workId, openDropSheet: false, startReplay: true)
         }, onOpenDropInStreet: { item in
             route.streetTarget = StreetTarget(workId: item.workId, openDropSheet: true)
         }, onEquipAndSpray: { reward in

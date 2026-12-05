@@ -21,7 +21,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 open Graffix-AR.xcodeproj
 ```
 
-実機ではカメラの権限を許可し、垂直面を選んでロックしてから描きます。Simulator の UI テストは作品スタジオ4件、Street・Spray 4件、4タブを横断する2件です。Map で選んだ作品を Street で開いて現地で獲得した報酬を Spray に装填し、Feed から作者・作品スタジオを開いて動画を書き出します。
+実機ではカメラの権限を許可し、垂直面を選んでロックしてから描きます。Simulator の UI テストは作品スタジオ4件、Street・Spray 4件、作品の削除・最大文字サイズの操作を含むタブ横断4件です。Map で選んだ作品を Street で開いて現地で獲得した報酬を Spray に装填し、Feed から作者・作品スタジオを開いて動画を書き出します。
 
 ## 設計を変更するとき
 

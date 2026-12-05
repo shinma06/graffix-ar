@@ -772,6 +772,17 @@ impl StreetRepository {
             Ok(())
         })
     }
+
+    pub fn delete_draft(&self, work_id: WorkId) -> Result<(), CoreError> {
+        if self.piece(&work_id).is_some() {
+            return Err(CoreError::InvalidInput);
+        }
+        self.transact_if_changed(|s| {
+            let draft = s.drafts.remove(&work_id);
+            let reactions = s.reactions.remove(&work_id);
+            Ok(((), draft.is_some() || reactions.is_some()))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1148,6 +1159,54 @@ mod tests {
         repo.unpublish(local.clone()).unwrap();
         assert!(repo.profile(local_creator()).unwrap().works.is_empty());
         repo.publish(local, None).unwrap();
+    }
+    #[test]
+    fn deleting_a_published_draft_commits_visibility_and_reactions_together() {
+        let disk = Arc::new(Shared::default());
+        let repo = open(&disk);
+        let piece = &repo.catalog[0];
+        let local = WorkId::try_from("my-draft".to_owned()).unwrap();
+        let bytes = serialize::encode(&piece.drawing).unwrap();
+        repo.register_draft(local.clone(), bytes.clone()).unwrap();
+        repo.publish(local.clone(), Some(piece.spot.id.clone()))
+            .unwrap();
+        repo.react(local.clone(), user(), ReactionKind::Heart)
+            .unwrap();
+
+        let before = disk.value.lock().unwrap().clone();
+        assert_eq!(
+            repo.delete_draft(piece.entry.work_id.clone()),
+            Err(CoreError::InvalidInput)
+        );
+        disk.fail.store(true, Ordering::SeqCst);
+        assert_eq!(repo.delete_draft(local.clone()), Err(CoreError::Conflict));
+        assert_eq!(*disk.value.lock().unwrap(), before);
+
+        disk.fail.store(false, Ordering::SeqCst);
+        repo.delete_draft(local.clone()).unwrap();
+        let reopened = open(&disk);
+        assert!(reopened.profile(local_creator()).unwrap().works.is_empty());
+        assert!(reopened
+            .spots(vec![SpotKindF::MyPieces], None)
+            .unwrap()
+            .is_empty());
+        assert!(reopened
+            .feed(None, 100)
+            .unwrap()
+            .items
+            .iter()
+            .all(|e| e.work_id != local));
+        assert_eq!(
+            reopened.publish(local.clone(), None),
+            Err(CoreError::InvalidInput)
+        );
+        reopened.delete_draft(local.clone()).unwrap();
+        assert_eq!(disk.value.lock().unwrap().0, before.0 + 1);
+        reopened.register_draft(local.clone(), bytes).unwrap();
+        assert_eq!(
+            reopened.reaction_summary(local, user()).unwrap(),
+            ReactionSummaryF::default()
+        );
     }
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(32))]

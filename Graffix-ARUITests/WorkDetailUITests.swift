@@ -19,6 +19,12 @@ final class WorkDetailUITests: XCTestCase {
         XCTAssertTrue(reconstructed.label.contains(WorkFixtures.reconstructed.title))
         XCTAssertTrue(recorded.frame.minY < reconstructed.frame.minY || recorded.frame.minX < reconstructed.frame.minX)
         attachScreenshot("01-works-list")
+        app.tapButton("profile.delete." + WorkFixtures.reconstructed.id)
+        app.tapButton("work.delete.confirm")
+        XCTAssertTrue(reconstructed.waitForNonExistence(timeout: 10))
+        app.reveal(recorded)
+        XCTAssertTrue(recorded.isHittable)
+        XCTAssertFalse(app.buttons["profile.delete.berlin-piece"].exists)
     }
 
     func testSceneOptionsUpdatePreview() {
@@ -92,7 +98,7 @@ final class WorkDetailUITests: XCTestCase {
         XCTAssertGreaterThan(initial.duration, 5)
         XCTAssertEqual(initial.seconds, initial.duration, accuracy: 0.05)
         let duration = initial.duration
-        // 動画書き出しボタンは存在し押せる状態（エンコード自体は UI テストの対象外）。
+        // 作品スタジオで書き出せる状態を確認する。MP4 の共有先での受領は StreetJourneyUITests が検証する。
         let export = app.buttons["workDetail.timelapse.export"]
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         XCTAssertTrue(export.isEnabled)
@@ -194,7 +200,7 @@ final class WorkDetailUITests: XCTestCase {
         app.launchEnvironment[WorkFixtures.environmentKey] = WorkFixtures.environmentPayload()
         app.launch()
         let tab = app.buttons["tab.feed"].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 20), "作品タブ")
+        XCTAssertTrue(tab.waitForExistence(timeout: 20), "Feed タブ")
         tab.tap()
         selectSegment("feed.section", "Profile")
     }

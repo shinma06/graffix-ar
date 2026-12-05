@@ -4,15 +4,15 @@ import XCTest
 final class StreetJourneyUITests: XCTestCase {
     private let app = XCUIApplication()
 
-    override func setUp() {
-        super.setUp()
+    private func launch(_ extraArguments: [String] = []) {
         continueAfterFailure = false
-        app.launchArguments = ["-GraffixStreetUITest"]
+        app.launchArguments = ["-GraffixStreetUITest"] + extraArguments
         app.launchEnvironment["GRAFFIX_SIMULATION"] = UUID().uuidString
         app.launch()
     }
 
     func testMapToSameStreetClaimLockerAndSpray() {
+        launch()
         XCTAssertTrue(app.staticTexts["street.freshness"].waitForExistence(timeout: 15))
         capture("01-street-day")
         app.tapButton("tab.map")
@@ -81,7 +81,8 @@ final class StreetJourneyUITests: XCTestCase {
         capture("04-spray-layers")
     }
 
-    func testFeedReactionsFollowingProfileAndBerlinMovie() {
+    func testFeedReactionsFollowingProfileAndBerlinMovie() throws {
+        launch()
         app.tapButton("tab.feed")
         let hero = app.buttons["feed.drop"].firstMatch
         XCTAssertTrue(hero.waitForExistence(timeout: 15))
@@ -104,6 +105,15 @@ final class StreetJourneyUITests: XCTestCase {
             XCTAssertFalse(reaction.isEnabled)
         }
         app.tapButton("feed.replay")
+        let position = app.sliders["street.replay.seek"]
+        XCTAssertTrue(position.waitForExistence(timeout: 10))
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated {
+                guard let value = position.value as? String, let seconds = value.split(separator: " ").first else { return false }
+                return (Double(seconds) ?? 0) > 0
+            }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 8), .completed)
         expectStreetWork(id)
         XCTAssertFalse(app.buttons["street.drop.close"].exists)
         app.tapButton("tab.feed")
@@ -146,11 +156,10 @@ final class StreetJourneyUITests: XCTestCase {
         segment("workDetail.timelapse.speed", "×4")
         app.tapButton("workDetail.timelapse.export")
         let receipt = app.staticTexts["share.received"]
-        let progress = app.progressIndicators["workDetail.timelapse.progress"]
         var lastValue = "", lastAdvance = ContinuousClock.now
         while !receipt.exists {
-            let current = progress.exists ? progress.value as? String : nil
-            if let current, current != lastValue {
+            // 共有画面への切替時に進捗表示が消えるため、取得済みの画面階層から値を読む。
+            if let current = exportProgress(in: try app.snapshot()), current != lastValue {
                 lastValue = current
                 lastAdvance = .now
             }
@@ -163,6 +172,102 @@ final class StreetJourneyUITests: XCTestCase {
         XCTAssertTrue(receipt.label.hasSuffix(".mp4"))
         app.tapButton("share.close")
         XCTAssertTrue(receipt.waitForNonExistence(timeout: 5))
+    }
+
+    private func exportProgress(in snapshot: any XCUIElementSnapshot) -> String? {
+        if snapshot.identifier == "workDetail.timelapse.progress" { return snapshot.value as? String }
+        for child in snapshot.children {
+            if let value = exportProgress(in: child) { return value }
+        }
+        return nil
+    }
+
+    func testDeletePublishedWorkFromStudioRemovesItAcrossTabsAndRelaunch() {
+        launch()
+        app.tapButton("tab.spray")
+        let wall = app.descendants(matching: .any)["virtual.pointer"].firstMatch
+        XCTAssertTrue(wall.waitForExistence(timeout: 10))
+        wall.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(forDuration: 0.4)
+        app.tapButton("spray.save")
+        app.tapButton("spray.save.confirm")
+        XCTAssertTrue(app.descendants(matching: .any)["spray.saved"].firstMatch.waitForExistence(timeout: 10))
+
+        app.tapButton("tab.feed")
+        segment("feed.section", "Profile")
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'worksList.row.'")).firstMatch
+        app.reveal(row)
+        let id = String(row.identifier.dropFirst("worksList.row.".count))
+        app.tapButton("profile.delete." + id)
+        app.tapButton("work.delete.cancel")
+        app.tapButton("worksList.row." + id)
+        app.tapButton("profile.publish")
+        app.tapButton("profile.publish.spot")
+        app.buttons["東京・明け方の鉄扉（練習地点）"].tap()
+        app.tapButton("profile.publish.confirm")
+        XCTAssertTrue(app.buttons["profile.unpublish"].waitForExistence(timeout: 10))
+        app.tapButton("tab.map")
+        app.tapButton("map.filter.mine")
+        app.tapButton("map.list")
+        XCTAssertTrue(app.buttons["map.row." + id].waitForExistence(timeout: 10))
+        app.tapButton("tab.feed")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        segment("feed.section", "Feed")
+        app.tapButton("feed.item." + id)
+        app.tapButton("workDetail.delete")
+        app.tapButton("work.delete.confirm")
+        XCTAssertTrue(app.navigationBars["作品スタジオ"].waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["feed.item." + id].exists)
+        segment("feed.section", "Profile")
+        XCTAssertTrue(app.staticTexts["保存した作品はありません"].waitForExistence(timeout: 10))
+        app.tapButton("tab.map")
+        XCTAssertTrue(app.staticTexts["該当する地点はありません"].waitForExistence(timeout: 10))
+        app.terminate()
+        app.launch()
+        app.tapButton("tab.feed")
+        segment("feed.section", "Profile")
+        XCTAssertTrue(app.staticTexts["保存した作品はありません"].waitForExistence(timeout: 10))
+    }
+
+    func testMapAndFeedControlsAtLargestDynamicType() {
+        launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        app.tapButton("tab.map")
+        let expand = app.buttons["map.filters.expand"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 10))
+        func check(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            app.reveal(control, forwardSearch: 24, file: file, line: line)
+            let bounds = control.frame, screen = app.windows.firstMatch.frame
+            XCTAssertTrue(control.isHittable && control.isEnabled, control.identifier, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(bounds.minX, screen.minX, file: file, line: line)
+            XCTAssertLessThanOrEqual(bounds.maxX, screen.maxX, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(bounds.width, 44, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(bounds.height, 44, file: file, line: line)
+        }
+        for id in ["map.filter.livedrops", "map.filter.nightneon", "map.filter.openwalls", "map.filter.mine",
+                   "map.filter.all", "map.city.tokyo", "map.city.london", "map.city.nyc", "map.city.berlin"] {
+            expand.tap()
+            let button = app.buttons[id]
+            check(button)
+            button.tap()
+        }
+        app.tapButton("map.list")
+        app.tapButton("map.row.berlin-wall")
+        for id in ["map.spot.openStreet", "map.spot.openDrop", "map.spot.walk"] { check(app.buttons[id]) }
+        check(app.switches["map.subscribe"].firstMatch)
+        let close = app.buttons["map.spot.close"]
+        check(close)
+        close.tap()
+        app.tapButton("tab.feed")
+        check(app.buttons["feed.drop"].firstMatch)
+        check(app.buttons["feed.refresh"])
+        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'feed.item.'")).firstMatch
+        check(card)
+        check(app.buttons["feed.profile"].firstMatch)
+        check(app.buttons["feed.replay"].firstMatch)
+        let sections = app.buttons["feed.section"]
+        check(sections)
+        sections.tap()
+        app.buttons["Profile"].tap()
+        XCTAssertTrue(app.staticTexts["profile.name"].waitForExistence(timeout: 10))
     }
 
     private func expectStreetWork(_ id: String) {

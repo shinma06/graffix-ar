@@ -16,7 +16,7 @@ struct CreatorProfileView: View {
 
     private struct Request: Equatable {
         let id: CreatorId
-        let feed: [FeedItemF]
+        let feedRevision: UInt64
         let retry: Int
     }
 
@@ -86,7 +86,7 @@ struct CreatorProfileView: View {
                 Button("再読込") { retry += 1 }.accessibilityIdentifier("profile.retry")
             }
         }
-        .task(id: Request(id: creatorID, feed: store.globalFeed, retry: retry)) {
+        .task(id: Request(id: creatorID, feedRevision: store.feedContentRevision, retry: retry)) {
             do {
                 let current = try await store.profile(id: creatorID)
                 let items = try await store.publishedItems(ids: Set(current.works))
@@ -145,21 +145,26 @@ struct CreatorProfileView: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10),
                                  count: typeSize.isAccessibilitySize ? 1 : 2), alignment: .leading, spacing: 10) {
             ForEach(pieces) { piece in
-                NavigationLink(value: piece) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ArtworkThumbnail(store: store, workID: piece.id)
-                        Text(piece.title).font(.headline)
-                        if drafts.contains(piece.id) {
-                            Label(published.contains(piece.id) ? "公開中" : "自分のみ",
-                                  systemImage: published.contains(piece.id) ? "globe" : "lock")
-                                .font(.caption)
+                VStack(alignment: .leading, spacing: 4) {
+                    NavigationLink(value: piece) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ArtworkThumbnail(store: store, workID: piece.id)
+                            Text(piece.title).font(.headline)
+                            if drafts.contains(piece.id) {
+                                Label(published.contains(piece.id) ? "公開中" : "自分のみ",
+                                      systemImage: published.contains(piece.id) ? "globe" : "lock")
+                                    .font(.caption)
+                            }
                         }
+                        .catalogPanel()
                     }
-                    .catalogPanel()
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(drafts.contains(piece.id) && !published.contains(piece.id)
+                                             ? "worksList.row.\(piece.id)" : "profile.work.\(piece.id)")
+                    if drafts.contains(piece.id) {
+                        DeleteWorkButton(store: store, piece: piece, identifier: "profile.delete." + piece.id)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier(drafts.contains(piece.id) && !published.contains(piece.id)
-                                         ? "worksList.row.\(piece.id)" : "profile.work.\(piece.id)")
             }
         }
     }

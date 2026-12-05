@@ -172,6 +172,53 @@ struct MapFeedViewTests {
         }
     }
 
+    @Test func deletingWorkClearsTheLocalFilesAndAllCatalogViewsAfterReopening() async throws {
+        try await withStore { store, repository, name in
+            let bytes = try repository.showcaseCanvas(workId: "tokyo-piece")
+            let draft = try store.saveDraft(bytes: bytes, title: "削除する原稿")
+            let keep = try store.saveDraft(bytes: bytes, title: "残す原稿")
+            try await store.publish(draft, at: "tokyo-wall")
+            _ = try await store.react(workId: draft.id, kind: .heart)
+            _ = try await store.thumbnail(id: draft.id)
+            _ = try await store.piece(workId: draft.id)
+            try await store.selectSpot(draft.id)
+            #expect(try await store.profile(id: "local").works == [draft.id])
+            #expect(store.globalFeed.contains { $0.workId == draft.id })
+            #expect(store.mapSpots(.mine).map(\.workId) == [draft.id])
+
+            try await store.deleteWork(id: draft.id)
+            let reopened = try await StreetAppStore.openSimulation(name: name)
+            for reader in [store, reopened] {
+                #expect(reader.works.works.map(\.id) == [keep.id])
+                #expect(try await reader.profile(id: "local").works.isEmpty)
+                #expect(reader.mapSpots(.mine).isEmpty && reader.selectedSpot == nil)
+                #expect(!reader.globalFeed.contains { $0.workId == draft.id })
+                await #expect(throws: CoreError.InvalidInput) { try await reader.thumbnail(id: draft.id) }
+                await #expect(throws: CoreError.InvalidInput) { try await reader.piece(workId: draft.id) }
+                await #expect(throws: CoreError.InvalidInput) { try await reader.deleteWork(id: "tokyo-piece") }
+            }
+            let directory = URL.applicationSupportDirectory.appending(path: "StreetSimulation")
+                .appending(path: name.uuidString).appending(path: "works")
+            let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            #expect(!files.contains { $0.hasPrefix(draft.id) })
+        }
+    }
+
+    @Test func interruptedLocalDeletionResumesBeforeDisplayingTheCatalog() async throws {
+        try await withStore { store, repository, name in
+            let draft = try store.saveDraft(bytes: repository.showcaseCanvas(workId: "tokyo-piece"), title: "中断")
+            try await store.publish(draft, at: "tokyo-wall")
+            try store.works.beginDeletion(draft)
+            try await store.unpublish(draft.id)
+            try store.works.delete(draft)
+            let reopened = try await StreetAppStore.openSimulation(name: name)
+            #expect(reopened.works.pendingDeletions.isEmpty && reopened.works.works.isEmpty)
+            #expect(reopened.mapSpots(.mine).isEmpty)
+            #expect(!reopened.globalFeed.contains { $0.workId == draft.id })
+            #expect(throws: CoreError.InvalidInput) { try repository.publish(workId: draft.id, spotId: nil) }
+        }
+    }
+
     @Test func catalogRetryKeepsTheErrorUntilTheStoreActuallyRefreshes() async throws {
         try await withStore { store, repository, id in
             let catalog = FeedCatalog()
