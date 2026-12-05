@@ -226,20 +226,6 @@ final class LocalWorkStore {
         works.removeAll { $0.id == record.id }
     }
 
-    /// `.workMine` ピンに変換。位置を持たない作品は nil。
-    func mapSpot(for record: LocalWorkRecord) -> MapSpotF? {
-        guard let coordinate = record.coordinate else { return nil }
-        let date = Date(timeIntervalSince1970: record.createdAt)
-        return MapSpotF(
-            id: record.id,
-            kind: .workMine,
-            position: GeoPointF(lat: coordinate.latitude, lon: coordinate.longitude),
-            title: record.title,
-            subtitle: date.formatted(.dateTime.year().month().day().hour().minute()),
-            authorLink: nil
-        )
-    }
-
     /// 保存時のデフォルトタイトル。
     static func defaultTitle(now: Date = Date()) -> String {
         "作品 " + now.formatted(.dateTime.month().day().hour().minute())

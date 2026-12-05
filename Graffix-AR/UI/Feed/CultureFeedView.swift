@@ -15,6 +15,7 @@ struct CultureFeedView: View {
     let store: StreetAppStore
     let editions: [ShowcaseEdition]
     let onOpenWorkInStreet: (FeedItemF) -> Void
+    let onOpenDropInStreet: (FeedItemF) -> Void
     let refresh: () async -> Void
     @State private var following = false
     @State private var walls: [WorkId: StreetPiece] = [:]
@@ -36,7 +37,7 @@ struct CultureFeedView: View {
         LazyVStack(alignment: .leading, spacing: 16) {
             let available = editions.filter {
                 let status = walls[$0.item.workId]?.windowStatus
-                return status?.liveWindow == true || status == .upcoming
+                return status?.live == true || status == .upcoming
             }
             if !available.isEmpty {
                 Text("WALL DROP").font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -66,7 +67,7 @@ struct CultureFeedView: View {
                 }
                 Spacer()
                 CatalogAction { await refresh() } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(CatalogButtonStyle())
+                    .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan))
                     .accessibilityLabel("フィードを更新")
                     .accessibilityIdentifier("feed.refresh")
             }
@@ -93,7 +94,7 @@ struct CultureFeedView: View {
                 CatalogAction { try await store.loadMoreFeed() } label: {
                     Label("続きを読み込む", systemImage: "chevron.down")
                 }
-                .buttonStyle(CatalogButtonStyle())
+                .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan))
                 .accessibilityIdentifier("feed.more")
             }
         }
@@ -125,7 +126,7 @@ struct CultureFeedView: View {
                     Label(edition.city, systemImage: "mappin")
                         .font(.caption.bold())
                         .padding(8)
-                        .background(Color.catalogAsphalt, in: .capsule)
+                        .background(StreetTheme.asphalt, in: .capsule)
                         .padding(8)
                 }
             VStack(alignment: .leading, spacing: 4) {
@@ -133,18 +134,18 @@ struct CultureFeedView: View {
                 Text("\(edition.artist.name) × \(edition.drop.musicCreator)").font(.headline)
                 Label(edition.drop.trackTitle, systemImage: "record.circle").font(.subheadline)
             }
-            DropWindowLabel(drop: edition.drop, piece: walls[edition.item.workId])
+            DropCountdown(store: store, drop: edition.drop, decision: walls[edition.item.workId]?.windowStatus)
             RewardSwatch(reward: edition.drop.reward)
             Button {
-                onOpenWorkInStreet(edition.currentItem(in: store))
+                onOpenDropInStreet(edition.currentItem(in: store))
             } label: {
                 Label("Street で DROP を見る", systemImage: "viewfinder").frame(maxWidth: .infinity)
             }
-            .buttonStyle(CatalogButtonStyle(accent: .catalogMagenta, filled: true))
+            .buttonStyle(StreetControlStyle(tint: StreetTheme.magenta, filled: true))
             .accessibilityIdentifier("feed.drop")
         }
         .catalogPanel()
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.catalogMagenta, lineWidth: 1) }
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(StreetTheme.magenta, lineWidth: 1) }
     }
 }
 
@@ -192,11 +193,11 @@ private struct FeedWorkCard: View {
                     } label: {
                         Label("\(drop.trackTitle)  ·  \(link.service.name)", systemImage: "record.circle.fill")
                     }
-                    .buttonStyle(CatalogButtonStyle(accent: .catalogViolet))
+                    .buttonStyle(StreetControlStyle(tint: StreetTheme.violet))
                     .accessibilityIdentifier("feed.musicLink")
                 } else {
                     Label("\(drop.trackTitle)  ·  \(drop.musicCreator)", systemImage: "record.circle")
-                        .font(.subheadline).foregroundStyle(Color.catalogViolet)
+                        .font(.subheadline).foregroundStyle(StreetTheme.violet)
                 }
             }
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
@@ -207,7 +208,7 @@ private struct FeedWorkCard: View {
                 Button { onOpenWorkInStreet(item) } label: {
                     Label("壁上で再生", systemImage: "play.fill")
                 }
-                .buttonStyle(CatalogButtonStyle())
+                .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan))
                 .accessibilityIdentifier("feed.replay")
             }
         }
@@ -223,7 +224,7 @@ private struct FeedWorkCard: View {
         } label: {
             Label(count.formatted(), systemImage: active ? "\(icon).fill" : icon).monospacedDigit()
         }
-        .buttonStyle(CatalogButtonStyle(accent: heart ? .catalogMagenta : .catalogAmber, filled: active))
+        .buttonStyle(StreetControlStyle(tint: heart ? StreetTheme.magenta : StreetTheme.amber, filled: active))
         .disabled(active)
         .accessibilityLabel("\(label) \(count) 件")
         .accessibilityValue(active ? "反応済み" : "未反応")
@@ -238,7 +239,7 @@ struct ArtworkThumbnail: View {
     @State private var failedID: WorkId?
 
     var body: some View {
-        Color.catalogAsphalt
+        StreetTheme.asphalt
             .aspectRatio(16 / 9, contentMode: .fit)
             .overlay {
                 if let loaded, loaded.id == workID {

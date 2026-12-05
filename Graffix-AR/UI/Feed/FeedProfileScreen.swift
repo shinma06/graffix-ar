@@ -1,25 +1,21 @@
 import SwiftUI
 
-public struct FeedProfileScreen: View {
+struct FeedProfileScreen: View {
     let store: StreetAppStore
     let onOpenWorkInStreet: (FeedItemF) -> Void
+    let onOpenDropInStreet: (FeedItemF) -> Void
     let onEquipAndSpray: (RewardF) async throws -> Void
 
     private enum Section: String, CaseIterable { case feed = "Feed", profile = "Profile", locker = "Locker" }
     @State private var section = Section.feed
     @State private var catalog = FeedCatalog()
 
-    public init(store: StreetAppStore, onOpenWorkInStreet: @escaping (FeedItemF) -> Void,
-                onEquipAndSpray: @escaping (RewardF) async throws -> Void) {
-        self.store = store
-        self.onOpenWorkInStreet = onOpenWorkInStreet
-        self.onEquipAndSpray = onEquipAndSpray
-    }
-
-    public var body: some View {
+    var body: some View {
         let editions = catalog.editions
         NavigationStack {
             VStack(spacing: 0) {
+                Text("Feed & Profile").font(StreetTheme.display).accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
                 Picker("表示するコーナー", selection: $section) {
                     ForEach(Section.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -37,13 +33,13 @@ public struct FeedProfileScreen: View {
                         case .feed:
                             if catalog.isReady {
                                 CultureFeedView(store: store, editions: editions, onOpenWorkInStreet: onOpenWorkInStreet,
-                                                refresh: refresh)
+                                                onOpenDropInStreet: onOpenDropInStreet, refresh: refresh)
                             } else if catalog.error == nil { ProgressView("フィードを読み込み中") }
                         case .profile:
                             CreatorProfileView(store: store, creatorID: StreetAppStore.localCreatorID,
                                                editions: editions, onLocker: { section = .locker })
                         case .locker:
-                            InkCapLockerView(store: store, editions: editions, onOpenWorkInStreet: onOpenWorkInStreet,
+                            InkCapLockerView(store: store, editions: editions, onOpenWorkInStreet: onOpenDropInStreet,
                                              onEquipAndSpray: onEquipAndSpray)
                         }
                     }
@@ -54,16 +50,17 @@ public struct FeedProfileScreen: View {
                 .id(section)
                 .refreshable { await refresh() }
             }
-            .background(Color.catalogAsphalt)
-            .navigationTitle("Feed & Profile")
+            .background(StreetTheme.asphalt)
+            .toolbarVisibility(.hidden, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: ArtistPage.self) { artist in
                 ScrollView {
                     CreatorProfileView(store: store, creatorID: artist.id, editions: editions)
                         .padding(16)
                 }
-                .background(Color.catalogAsphalt)
+                .background(StreetTheme.asphalt)
                 .navigationTitle("作者プロフィール")
+                .toolbarVisibility(.visible, for: .navigationBar)
                 .navigationBarTitleDisplayMode(.inline)
             }
             .navigationDestination(for: StudioPiece.self) { piece in
@@ -71,8 +68,8 @@ public struct FeedProfileScreen: View {
             }
             .task { if !catalog.isReady { await refresh() } }
         }
-        .foregroundStyle(Color.catalogSilver)
-        .tint(Color.catalogCyan)
+        .foregroundStyle(StreetTheme.chrome)
+        .tint(StreetTheme.cyan)
         .preferredColorScheme(.dark)
     }
 
@@ -117,7 +114,7 @@ struct ShowcaseEdition: Identifiable {
     let artist: ProfileF
 
     var id: DropId { drop.id }
-    var city: String { RadarCity.city(for: spot)?.label ?? spot.title }
+    var city: String { CatalogWall.resolve(item.workId, spot: spot).city }
 
     @MainActor func currentItem(in store: StreetAppStore) -> FeedItemF {
         store.globalFeed.first { $0.workId == item.workId } ?? store.followingFeed.first { $0.workId == item.workId } ?? item
@@ -138,54 +135,11 @@ struct ShowcaseEdition: Identifiable {
     }
 }
 
-private enum StreetPalette: UInt32 {
-    case asphalt = 0x101319, slate = 0x242A34, silver = 0xE1E6EC, cyan = 0x51EEFC
-    case violet = 0xBE9CFF, amber = 0xFFCB65, magenta = 0xFF82C2, emerald = 0x63EAAF
-
-    var color: Color {
-        Color(.sRGB, red: Double(rawValue >> 16) / 255, green: Double((rawValue >> 8) & 255) / 255,
-              blue: Double(rawValue & 255) / 255, opacity: 1)
-    }
-}
-
-extension Color {
-    static let catalogAsphalt = StreetPalette.asphalt.color
-    static let catalogSlate = StreetPalette.slate.color
-    static let catalogSilver = StreetPalette.silver.color
-    static let catalogCyan = StreetPalette.cyan.color
-    static let catalogViolet = StreetPalette.violet.color
-    static let catalogAmber = StreetPalette.amber.color
-    static let catalogMagenta = StreetPalette.magenta.color
-    static let catalogEmerald = StreetPalette.emerald.color
-
-    init(ink: ColorF) {
-        self.init(.sRGB, red: Double(ink.r) / 255, green: Double(ink.g) / 255,
-                  blue: Double(ink.b) / 255, opacity: Double(ink.a) / 255)
-    }
-}
-
 extension View {
     func catalogPanel() -> some View {
         padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.catalogSlate, in: .rect(cornerRadius: 16))
-    }
-}
-
-struct CatalogButtonStyle: ButtonStyle {
-    var accent: Color = .catalogCyan
-    var filled = false
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.bold())
-            .padding(.horizontal, 12)
-            .frame(minWidth: 44, minHeight: 44)
-            .foregroundStyle(filled ? Color.catalogAsphalt : accent)
-            .background(filled ? accent : Color.catalogAsphalt, in: .rect(cornerRadius: 10))
-            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(filled ? accent : .catalogSilver) }
-            .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.55)
+            .background(StreetTheme.slate, in: .rect(cornerRadius: 16))
     }
 }
 
@@ -210,7 +164,7 @@ struct CatalogSegments: ViewModifier {
     func perform(_ action: @MainActor () async throws -> Void) async {
         do { try await action() }
         catch where !Task.isCancelled {
-            failure = (error as? CoreError) == .CapacityReached ? "容量の上限に達しました。" : error.localizedDescription
+            failure = error.streetMessage
         } catch {}
     }
 }
@@ -232,9 +186,7 @@ struct CatalogAction<Content: View>: View {
         } label: { label() }
         .disabled(task != nil)
         .onDisappear { task?.cancel() }
-        .alert("操作を完了できませんでした", isPresented: Binding(
-            get: { feedback.failure != nil }, set: { if !$0 { feedback.failure = nil } }
-        )) { Button("閉じる", role: .cancel) {} } message: { Text(feedback.failure ?? "") }
+        .streetError(Bindable(feedback).failure)
     }
 }
 
@@ -244,29 +196,16 @@ struct RewardSwatch: View {
         HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 9)
                 .fill(Color(ink: reward.color))
-                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.catalogSilver) }
+                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(StreetTheme.chrome) }
                 .frame(width: 42, height: 46)
                 .shadow(color: Color(ink: reward.color).opacity(0.45), radius: 4)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(reward.title).font(.headline)
-                Text("\(reward.finish.catalogName)  ·  \(reward.cap.label)").font(.subheadline)
+                Text("\(reward.finish.label)  ·  \(reward.cap.label)").font(.subheadline)
             }
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-private extension FinishF {
-    var catalogName: String {
-        switch self {
-        case .matte: "Matte"
-        case .chrome: "Chrome"
-        case .gloss: "Gloss"
-        case .neonLuminous: "Neon"
-        case .uvNight: "UV"
-        case .plasma: "Plasma"
-        }
     }
 }
 
@@ -276,21 +215,6 @@ enum DiscoveryError: LocalizedError {
         switch self {
         case .openLink: "リンクを開けませんでした。"
         case .walkingRoute: "マップで徒歩経路を開けませんでした。"
-        }
-    }
-}
-
-extension VerifiedLinkF {
-    var service: (key: String, name: String) {
-        switch kind {
-        case 1: ("instagram", "Instagram")
-        case 2: ("tiktok", "TikTok")
-        case 3: ("x", "X")
-        case 4: ("youtube", "YouTube")
-        case 17: ("applemusic", "Apple Music")
-        case 18: ("spotify", "Spotify")
-        case 19: ("soundcloud", "SoundCloud")
-        default: ("service\(kind)", "外部リンク")
         }
     }
 }

@@ -25,7 +25,6 @@ LINK = re.compile(
     r"\b(?:x\.com|twitter\.com|instagram\.com|tiktok\.com|youtube\.com|youtu\.be|"
     r"(?:open\.)?spotify\.com|music\.apple\.com|soundcloud\.com|spoti\.fi|instagr\.am|github\.com)\b", re.I
 )
-SEED_LINKS = {f'"https://example.com/{key}"' for key in ("sample_tokyo_writer", "midnight_can", "wallrunner")}
 # Match definitions, including typed closures and computed properties. Ordinary
 # stored fields and assignments from generated Rust calls may use these names.
 KERNEL_ENTRIES = (
@@ -105,8 +104,6 @@ def swift_errors(path, root):
             continue
         line = source.count("\n", 0, pos) + 1
         joined += value.strip('#"')
-        if path == root / "Graffix-AR/Map/WorkPinProvider.swift" and value in SEED_LINKS and joined == value[1:-1]:
-            continue
         if LINK.search(joined):
             yield f"{path.relative_to(root)}:{line}: construct the link in graffix-core"
     code = "".join(parts)

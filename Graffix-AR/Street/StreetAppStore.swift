@@ -62,7 +62,7 @@ private actor StreetThumbnails {
         if let task = pending[id] { return try await task.value }
         let task = Task {
             let work = try await load()
-            let raster = try work.renderScene(scene: .init(lighting: .dusk, material: .concrete, wallColor: nil),
+            let raster = try work.renderScene(scene: .init(lighting: .dusk, material: CatalogWall.resolve(id).material, wallColor: nil),
                                               framing: .fitWork, width: 480, height: 270)
             guard let image = UIImage(raster: raster) else { throw CoreError.InvalidInput }
             images.setObject(image, forKey: id as NSString, cost: raster.rgba.count)
@@ -215,7 +215,7 @@ private actor StreetCatalog {
 /// Street、Spray、Map、Feed & Profile が共有する端末内の窓口。画面への反映だけを MainActor で行う。
 @MainActor
 @Observable
-public final class StreetAppStore {
+final class StreetAppStore {
     static let localCreatorID: CreatorId = "local"
     let works: LocalWorkStore
     let location: LocationDropAdapter
@@ -481,6 +481,13 @@ public final class StreetAppStore {
     private func refreshLocker() async throws {
         let id = catalog.collector
         locker = try await catalog.read { try $0.locker(id: id) }
+    }
+
+    func equip(_ rewardId: RewardId, loading: (RewardF) async throws -> Void) async throws {
+        guard let item = locker.items.first(where: { $0.reward.id == rewardId }) else { throw CoreError.NotEntitled }
+        try Task.checkCancellation()
+        try await loading(item.reward)
+        _ = try await equip(rewardId)
     }
 
     func equip(_ rewardId: RewardId) async throws -> RewardF {

@@ -22,9 +22,9 @@ struct MapFeedViewTests {
 
     @Test func radarFiltersShareTheRepositoryOrderAndRespectPracticeWalls() async throws {
         try await withStore { store, repository, _ in
-            let cities = try RadarCity.allCases.map { try #require($0.spot(in: store.spots)) }
+            let cities = try CatalogWall.showcase.map { try #require($0.spot(in: store.spots)) }
             #expect(Set(cities.map(\.id)).count == 4)
-            let tokyo = try #require(RadarCity.tokyo.spot(in: store.spots))
+            let tokyo = try #require(CatalogWall.tokyo.spot(in: store.spots))
             let bytes = try repository.showcaseCanvas(workId: #require(tokyo.workId))
             let draft = try store.saveDraft(bytes: bytes, title: "テスト作品")
             try await store.publish(draft, at: tokyo.id)
@@ -58,7 +58,7 @@ struct MapFeedViewTests {
 
     @Test func claimedRewardKeepsItsLiveBeaconUntilTheWindowEnds() async throws {
         try await withStore { store, _, id in
-            let spot = try #require(RadarCity.berlin.spot(in: store.spots))
+            let spot = try #require(CatalogWall.berlin.spot(in: store.spots))
             let drop = try await store.drop(id: #require(spot.dropId))
             try await store.teleport(to: spot.id)
             #expect(try await store.claimDrop(dropId: drop.id).unlocked)
@@ -74,8 +74,8 @@ struct MapFeedViewTests {
             #expect(ended.spots(.nightNeon, in: later.spots) == [spot])
             #expect(ended.piece(at: spot)?.freshness.opacityBps == 0)
             #expect(ended.activeCount(at: spot) == 0)
-            #expect(ClaimDecisionF.upcoming.catalogLabel == "開催予定")
-            #expect(ClaimDecisionF.ended.catalogLabel == "開催終了")
+            #expect(ClaimDecisionF.upcoming.label == "開催予定")
+            #expect(ClaimDecisionF.ended.label == "開催終了")
         }
     }
 
@@ -157,13 +157,17 @@ struct MapFeedViewTests {
     @Test func thumbnailsShareTheDecodedImageForConcurrentAndRepeatedReads() async throws {
         try await withStore { store, repository, _ in
             let draft = try store.saveDraft(bytes: repository.showcaseCanvas(workId: "london-piece"), title: "原稿")
-            for id in [draft.id, "tokyo-piece"] {
+            for (id, material) in [(draft.id, WallMaterialF.concrete), ("tokyo-piece", .metalShutter), ("london-piece", .brick)] {
                 async let first = store.thumbnail(id: id)
                 async let second = store.thumbnail(id: id)
                 let (a, b) = try await (first, second)
                 #expect(a === b)
                 #expect(try await store.thumbnail(id: id) === a)
+                let work = try await store.savedWork(id: id)
+                let expected = try work.renderScene(scene: .init(lighting: .dusk, material: material, wallColor: nil),
+                                                    framing: .fitWork, width: 480, height: 270)
                 #expect(a.cgImage?.width == 480 && a.cgImage?.height == 270)
+                #expect(a.pngData() == UIImage(raster: expected)?.pngData())
             }
         }
     }
@@ -241,7 +245,7 @@ struct MapFeedViewTests {
                         try await full.equip(reward)
                     }
                 }
-                #expect(feedback.failure == "容量の上限に達しました。")
+                #expect(feedback.failure == CoreError.CapacityReached.streetMessage)
                 try await store.refresh()
                 #expect(store.locker == beforeFailure && loaded.count == before)
                 try await unlocked.equip(in: store) { reward in

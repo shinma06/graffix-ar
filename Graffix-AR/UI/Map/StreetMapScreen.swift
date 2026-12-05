@@ -1,8 +1,6 @@
 import MapKit
 import SwiftUI
 
-public typealias DropF = WallDropF
-
 struct StreetRadarSnapshot {
     private(set) var walls: [WorkId: StreetPiece] = [:]
 
@@ -19,7 +17,7 @@ struct StreetRadarSnapshot {
     func spots(_ filter: StreetMapFilter, in candidates: [SpotF]) -> [SpotF] {
         switch filter {
         case .liveDrops:
-            candidates.filter { piece(at: $0)?.windowStatus?.liveWindow == true }
+            candidates.filter { piece(at: $0)?.windowStatus?.live == true }
         case .openWalls:
             candidates.filter { $0.kind == .legalWall && !$0.practiceOnly }
         default:
@@ -47,10 +45,10 @@ struct RadarPin: Identifiable {
     }
 }
 
-public struct StreetMapScreen: View {
+struct StreetMapScreen: View {
     let store: StreetAppStore
     let onOpenSpotInStreet: (SpotF) -> Void
-    let onOpenDropInStreet: (DropF) -> Void
+    let onOpenDropInStreet: (WallDropF) -> Void
     @State private var filter = StreetMapFilter.all
     @State private var snapshot = StreetRadarSnapshot()
     @State private var camera = MapCameraPosition.automatic
@@ -73,14 +71,14 @@ public struct StreetMapScreen: View {
         let active: Bool
     }
 
-    public init(store: StreetAppStore, onOpenSpotInStreet: @escaping (SpotF) -> Void,
-                onOpenDropInStreet: @escaping (DropF) -> Void) {
+    init(store: StreetAppStore, onOpenSpotInStreet: @escaping (SpotF) -> Void,
+                onOpenDropInStreet: @escaping (WallDropF) -> Void) {
         self.store = store
         self.onOpenSpotInStreet = onOpenSpotInStreet
         self.onOpenDropInStreet = onOpenDropInStreet
     }
 
-    public var body: some View {
+    var body: some View {
         let spots = snapshot.spots(filter, in: store.spots)
         let position = store.location.fix?.position
         VStack(spacing: 0) {
@@ -98,7 +96,7 @@ public struct StreetMapScreen: View {
                                         .overlay(alignment: .topTrailing) {
                                             if pin.members.count > 1 {
                                                 Text(pin.members.count.formatted()).font(.caption.bold())
-                                                    .padding(4).background(Color.catalogSlate, in: .capsule)
+                                                    .padding(4).background(StreetTheme.slate, in: .capsule)
                                             }
                                         }
                                 }
@@ -119,7 +117,7 @@ public struct StreetMapScreen: View {
                     .overlay {
                         if loaded && spots.isEmpty {
                             Label("該当する地点はありません", systemImage: "mappin.slash")
-                                .font(.headline).padding(12).background(Color.catalogAsphalt, in: .rect(cornerRadius: 12))
+                                .font(.headline).padding(12).background(StreetTheme.asphalt, in: .rect(cornerRadius: 12))
                                 .allowsHitTesting(false)
                         }
                     }
@@ -148,20 +146,20 @@ public struct StreetMapScreen: View {
                         Label(showingList ? "地図に戻る" : "地点一覧", systemImage: showingList ? "map" : "list.bullet")
                     }
                 }
-                .buttonStyle(CatalogButtonStyle())
+                .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan))
                 .accessibilityLabel(showingList ? "地図に戻る" : "地点一覧")
                 .accessibilityIdentifier("map.list")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
-            .background(Color.catalogAsphalt)
+            .background(StreetTheme.asphalt)
         }
-        .background(Color.catalogAsphalt)
-        .foregroundStyle(Color.catalogSilver)
-        .tint(Color.catalogCyan)
+        .background(StreetTheme.asphalt)
+        .foregroundStyle(StreetTheme.chrome)
+        .tint(StreetTheme.cyan)
         .preferredColorScheme(.dark)
         .onChange(of: store.spots.isEmpty, initial: true) {
-            guard !hasInitialFocus, let city = RadarCity.tokyo.spot(in: store.spots) ?? store.spots.first else { return }
+            guard !hasInitialFocus, let city = CatalogWall.tokyo.spot(in: store.spots) ?? store.spots.first else { return }
             hasInitialFocus = true
             focus(city.radarCoordinate)
         }

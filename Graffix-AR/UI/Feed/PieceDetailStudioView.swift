@@ -29,6 +29,7 @@ final class PieceStudio {
     private(set) var playing = false
     private(set) var position: Double
     private(set) var image: UIImage?
+    private(set) var renderedMs: UInt32 = 0
     private(set) var progress: TimelapseProgressF?
     private(set) var viewWidthM: Float = 0
     private(set) var renderError: String?
@@ -83,11 +84,13 @@ final class PieceStudio {
         do {
             var clock = ContinuousClock.now
             repeat {
-                let result = try await renderer.frame(request, at: UInt32(position))
+                let timestamp = UInt32(position)
+                let result = try await renderer.frame(request, at: timestamp)
                 try Task.checkCancellation()
                 guard preview == request else { return }
                 image = UIImage(raster: result.raster)
                 viewWidthM = result.raster.viewWidthM
+                renderedMs = timestamp
                 progress = result.progress
                 renderError = nil
                 guard playing else { return }
@@ -150,7 +153,7 @@ struct PieceDetailStudioView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(piece.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text(piece.creatorName).font(.headline).foregroundStyle(Color.catalogViolet)
+                Text(piece.creatorName).font(.headline).foregroundStyle(StreetTheme.violet)
                 if let studio {
                     StudioControls(studio: studio, piece: piece)
                     if let draft = store.works.works.first(where: { $0.id == piece.id }) {
@@ -165,8 +168,9 @@ struct PieceDetailStudioView: View {
             }
             .padding(16)
         }
-        .background(Color.catalogAsphalt)
+        .background(StreetTheme.asphalt)
         .navigationTitle("作品スタジオ")
+        .toolbarVisibility(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: Request(id: piece.id, retry: retry)) {
             studio = nil
@@ -198,7 +202,7 @@ private struct StudioControls: View {
         .accessibilityIdentifier("workDetail.mode")
 
         VStack(alignment: .leading, spacing: 10) {
-            Color.catalogSlate.aspectRatio(4 / 3, contentMode: .fit)
+            StreetTheme.slate.aspectRatio(4 / 3, contentMode: .fit)
                 .overlay {
                     if let image = studio.image {
                         Image(uiImage: image).resizable().scaledToFit()
@@ -209,7 +213,7 @@ private struct StudioControls: View {
                 .accessibilityAddTraits(.isImage)
                 .accessibilityLabel(studio.mode == .scene ? "シーンプレビュー" : "タイムラプスプレビュー")
                 .accessibilityIdentifier(studio.mode == .scene ? "workDetail.scene.preview" : "workDetail.timelapse.preview")
-            if let error = studio.renderError { Text(error).foregroundStyle(Color.catalogAmber) }
+            if let error = studio.renderError { Text(error).foregroundStyle(StreetTheme.amber) }
             if studio.mode == .scene { sceneControls } else { playbackControls }
         }
         .task(id: PreviewRequest(preview: studio.preview, active: phase == .active)) {
@@ -250,7 +254,7 @@ private struct StudioControls: View {
             Text("壁の色").font(.headline)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    wallColor(nil, color: .catalogSlate)
+                    wallColor(nil, color: StreetTheme.slate)
                     ForEach(supportedWallColors(), id: \.id) { wallColor($0.id, color: Color(ink: $0.rgba)) }
                 }
             }
@@ -270,7 +274,7 @@ private struct StudioControls: View {
         return Button { studio.scene.wallColor = id } label: {
             VStack(spacing: 3) {
                 Circle().fill(color).frame(width: 30, height: 30)
-                    .overlay { Circle().strokeBorder(selected ? Color.catalogCyan : .catalogSilver, lineWidth: selected ? 4 : 1) }
+                    .overlay { Circle().strokeBorder(selected ? StreetTheme.cyan : StreetTheme.chrome, lineWidth: selected ? 4 : 1) }
                 Text(id?.label ?? "素材の色").font(.caption)
             }
             .frame(minWidth: 44, minHeight: 48)
@@ -286,7 +290,7 @@ private struct StudioControls: View {
                 Button { studio.togglePlayback() } label: {
                     Image(systemName: studio.playing ? "pause.fill" : "play.fill")
                 }
-                .buttonStyle(CatalogButtonStyle(filled: true))
+                .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan, filled: true))
                 .accessibilityLabel(studio.playing ? "一時停止" : "再生")
                 .accessibilityIdentifier("workDetail.timelapse.playPause")
                 Slider(value: Binding(get: { studio.position }, set: studio.seek), in: 0...max(1, studio.duration)) {
@@ -304,7 +308,7 @@ private struct StudioControls: View {
             if let progress = studio.progress {
                 let shown = progress.activeStroke.map { $0 + 1 } ?? progress.completedStrokes
                 Text(String(format: "ストローク %d / %d ・ %.1f / %.1f 秒",
-                            shown, studio.info.strokeCount, studio.position / 1000, studio.duration / 1000))
+                            shown, studio.info.strokeCount, Double(studio.renderedMs) / 1000, studio.duration / 1000))
                     .font(.subheadline.monospacedDigit())
                     .accessibilityIdentifier("workDetail.timelapse.status")
             }
@@ -326,16 +330,16 @@ private struct StudioControls: View {
                 ProgressView(value: studio.exporter.progress) { Text("MP4 を書き出し中") }
                     currentValueLabel: { Text(studio.exporter.progress, format: .percent) }
                 Button("書き出しを取り消す", role: .cancel) { studio.exporter.cancel() }
-                    .buttonStyle(CatalogButtonStyle()).accessibilityIdentifier("workDetail.timelapse.cancel")
+                    .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan)).accessibilityIdentifier("workDetail.timelapse.cancel")
             } else {
                 Button { studio.export() } label: {
                     Label("MP4 を書き出して共有", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(CatalogButtonStyle(filled: true))
+                .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan, filled: true))
                 .disabled(studio.info.strokeCount == 0)
                 .accessibilityIdentifier("workDetail.timelapse.export")
             }
-            if let error = studio.exporter.errorMessage { Text(error).foregroundStyle(Color.catalogAmber) }
+            if let error = studio.exporter.errorMessage { Text(error).foregroundStyle(StreetTheme.amber) }
         }
         .catalogPanel()
     }
@@ -356,15 +360,15 @@ private struct DraftPublication: View {
                     try await store.unpublish(draft.id)
                     isPublic = false
                 } label: { Label("公開を取り下げる", systemImage: "lock") }
-                .buttonStyle(CatalogButtonStyle()).accessibilityIdentifier("profile.unpublish")
+                .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan)).accessibilityIdentifier("profile.unpublish")
             } else if isPublic == false {
                 Button {
                     spotID = nil
                     choosingSpot = true
                 } label: { Label("作品を公開", systemImage: "globe") }
-                .buttonStyle(CatalogButtonStyle()).accessibilityIdentifier("profile.publish")
+                .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan)).accessibilityIdentifier("profile.publish")
             }
-            if let error { Text(error).foregroundStyle(Color.catalogAmber) }
+            if let error { Text(error).foregroundStyle(StreetTheme.amber) }
         }
         .task(id: draft.id) {
             do { isPublic = try await store.profile(id: StreetAppStore.localCreatorID).works.contains(draft.id) }
@@ -385,7 +389,7 @@ private struct DraftPublication: View {
                     isPublic = true
                     choosingSpot = false
                 } label: { Label("この設定で公開", systemImage: "globe") }
-                .buttonStyle(CatalogButtonStyle(filled: true)).accessibilityIdentifier("profile.publish.confirm")
+                .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan, filled: true)).accessibilityIdentifier("profile.publish.confirm")
                 Button("キャンセル") { choosingSpot = false }
                     .frame(minHeight: 44).accessibilityIdentifier("profile.publish.cancel")
             }

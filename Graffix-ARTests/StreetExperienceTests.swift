@@ -219,8 +219,40 @@ struct StreetExperienceTests {
         #expect(try await !reopened.openMusicLink(dropId: drop))
     }
 
-    @Test func realMetalCenterlinesStayContinuousForNineCapAndSpeedCombinations() async throws {
+    @Test func dragTimestampsKeepTheirIntervalsRegardlessOfTheEventEpoch() {
+        let event = Date(timeIntervalSinceReferenceDate: 32), now = ContinuousClock.now
+        var clock = StrokeEventClock()
+        #expect(clock.time(for: event, received: now) == now)
+        let moved = clock.time(for: event.addingTimeInterval(0.075), received: now + .milliseconds(90))
+        #expect(abs(now.duration(to: moved).secondsValue - 0.075) < 0.000001)
+        #expect(clock.time(for: event.addingTimeInterval(0.3), received: now + .milliseconds(100)) == now + .milliseconds(100))
+    }
+
+    @Test func movingTouchDoesNotDepositStationaryPaintDuringDeliveryGaps() {
+        let session = VirtualStreetSession(), rect = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let start = ContinuousClock.now
+        session.aim(at: CGPoint(x: 20, y: 80), in: rect, time: start)
+        _ = session.inputs(through: start)
+        for (millis, x) in [(10, 30), (70, 90), (160, 180)] {
+            let time = start + .milliseconds(millis)
+            session.aim(at: CGPoint(x: x, y: 80), in: rect, time: time)
+            let delivered = session.inputs(through: time)
+            #expect(delivered.count == 1 && delivered.first?.1.spraying == true)
+            #expect(session.inputs(through: time + .milliseconds(59)).isEmpty)
+        }
+        let hold = start + .milliseconds(250)
+        session.aim(at: CGPoint(x: 180, y: 80), in: rect, time: hold)
+        _ = session.inputs(through: hold)
+        #expect(session.inputs(through: hold + .milliseconds(16)).first?.1.spraying == true)
+        session.releaseAim(time: hold + .milliseconds(32))
+        #expect(session.inputs(through: hold + .milliseconds(32)).allSatisfy { !$0.1.spraying })
+    }
+
+    @Test(arguments: [WallMaterialF.concrete, .brick])
+    func realMetalCenterlinesRetainContrastAtCalibratedDistance(_ material: WallMaterialF) async throws {
         let session = VirtualStreetSession()
+        #expect(session.can.distanceMm == 200)
+        session.can.material = material
         let sink = WallProbe()
         let surface = try StreetWallSurface()
         sink.surface = surface
@@ -232,11 +264,19 @@ struct StreetExperienceTests {
         let before = try surface.capture(size: size)
         let bare = try #require(before.dataProvider?.data) as Data
         var row = 0
-        for cap in [SprayCapF.nyFat, .skinny, .needle] {
+        // Measured lower bounds for white matte at 200 mm, in RGB8 levels (minimum and median).
+        let references: [(SprayCapF, [Int], [Int])] = material == .brick ? [
+            (.nyFat, [75, 26, 12], [85, 40, 23]), (.skinny, [38, 10, 7], [60, 18, 15]),
+            (.calligraphy, [23, 8, 5], [34, 17, 10]), (.needle, [12, 4, 2], [24, 9, 3])
+        ] : [
+            (.nyFat, [60, 16, 8], [70, 20, 10]), (.skinny, [23, 6, 4], [30, 8, 5]),
+            (.calligraphy, [12, 3, 2], [16, 5, 3]), (.needle, [7, 3, 2], [10, 4, 3])
+        ]
+        for (cap, minimum, median) in references {
             session.can.cap = cap
-            for speed in [250, 700, 1500] {
+            for (index, speed) in [250, 700, 1500].enumerated() {
                 session.shake(impulseBps: 10_000)
-                let y = 40 + row * 39
+                let y = 36 + row * 30
                 let start = ContinuousClock.now + .milliseconds(20)
                 let duration = 280.0 / Double(speed)
                 let count = Int(ceil(duration * 120))
@@ -253,7 +293,10 @@ struct StreetExperienceTests {
                     let i = y * image.bytesPerRow + x * 4
                     return (0..<3).map { abs(Int(painted[i+$0]) - Int(bare[i+$0])) }.max() ?? 0
                 }
-                #expect(deltas.allSatisfy { $0 >= 1 }, "\(cap) \(speed) pt/s: \(deltas.filter { $0 == 0 }.count) empty centerline pixels")
+                let sorted = deltas.sorted()
+                print("Metal RGB8", material, cap, speed, sorted[0], sorted[sorted.count / 2])
+                #expect(sorted[0] >= minimum[index], "中心線の最小差 \(cap) \(speed)")
+                #expect(sorted[sorted.count / 2] >= median[index], "中心線の中央値 \(cap) \(speed)")
             }
         }
     }
@@ -398,7 +441,7 @@ struct StreetExperienceTests {
         let output = StreetSensoryOutput(feedback: feedback, motion: motion)
         let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
         can.can.tiltDegrees = 25
-        #expect(can.flareCone == previewFlareCone(cap: .nyFat, distanceMm: 300, tiltMdeg: 25_000))
+        #expect(can.flareCone == previewFlareCone(cap: .nyFat, distanceMm: 200, tiltMdeg: 25_000))
         let green = ColorF(r: 0, g: 255, b: 0, a: 255)
         try await can.equip(RewardF(id: 1, kind: .ink, title: "緑", finish: .gloss, cap: .skinny, color: green))
         #expect(can.can.cap == .skinny && can.layers.first { $0.id == can.selectedLayerId }?.finish == .gloss)

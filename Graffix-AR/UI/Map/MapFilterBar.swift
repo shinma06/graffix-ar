@@ -1,21 +1,5 @@
 import SwiftUI
 
-enum RadarCity: String, CaseIterable {
-    case tokyo, london, nyc, berlin
-
-    var label: String {
-        switch self {
-        case .tokyo: "Tokyo"
-        case .london: "London"
-        case .nyc: "NYC"
-        case .berlin: "Berlin"
-        }
-    }
-
-    func spot(in spots: [SpotF]) -> SpotF? { spots.first { $0.id == "\(rawValue)-wall" } }
-    static func city(for spot: SpotF) -> Self? { allCases.first { spot.id == "\($0.rawValue)-wall" } }
-}
-
 extension StreetMapFilter {
     var radarLabel: String {
         switch self {
@@ -60,10 +44,11 @@ struct MapFilterBar: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 if typeSize.isAccessibilitySize {
+                    Text("Map").font(StreetTheme.display).accessibilityAddTraits(.isHeader)
                     Button { expanded.toggle() } label: {
                         HStack(spacing: 6) {
                             Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 18, weight: .bold))
-                            Text("絞り込み").font(.headline)
+                            Image(systemName: "line.3.horizontal.decrease")
                         }
                         .frame(minHeight: 44)
                     }
@@ -71,13 +56,13 @@ struct MapFilterBar: View {
                     .accessibilityValue(expanded ? "展開中" : filter.spokenLabel)
                     .accessibilityIdentifier("map.filters.expand")
                 } else {
-                    Label("Street Radar", systemImage: "scope").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Label("Street Radar", systemImage: "scope").font(StreetTheme.display).accessibilityAddTraits(.isHeader)
                 }
                 Spacer()
                 Button(action: locate) {
                     Image(systemName: "location").font(.system(size: 22)).frame(width: 44, height: 44)
                 }
-                .foregroundStyle(Color.catalogCyan)
+                .foregroundStyle(StreetTheme.cyan)
                 .accessibilityLabel("現在地の近くを表示")
                 .accessibilityIdentifier("map.locate")
             }
@@ -90,8 +75,8 @@ struct MapFilterBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .background(Color.catalogAsphalt, in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.catalogSilver) }
+        .background(StreetTheme.asphalt, in: .rect(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(StreetTheme.chrome) }
     }
 
     private var controls: some View {
@@ -101,8 +86,8 @@ struct MapFilterBar: View {
                     Button { filter = option; expanded = false } label: {
                         Text(option.radarLabel).font(.caption.bold()).padding(.horizontal, typeSize.isAccessibilitySize ? 6 : 3)
                             .frame(minWidth: 44, minHeight: 44)
-                            .foregroundStyle(filter == option ? Color.catalogAsphalt : .catalogCyan)
-                            .background(filter == option ? Color.catalogCyan : .catalogSlate, in: .rect(cornerRadius: 8))
+                            .foregroundStyle(filter == option ? StreetTheme.asphalt : StreetTheme.cyan)
+                            .background(filter == option ? StreetTheme.cyan : StreetTheme.slate, in: .rect(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(option.spokenLabel)
@@ -113,17 +98,17 @@ struct MapFilterBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("map.filters")
             MapChipRows {
-                ForEach(RadarCity.allCases, id: \.self) { city in
+                ForEach(CatalogWall.showcase) { city in
                     if let spot = city.spot(in: spots) {
                         Button { jump(spot); expanded = false } label: {
-                            Text(city.label).font(.subheadline.weight(.semibold))
+                            Text(city.city).font(.subheadline.weight(.semibold))
                                 .padding(.horizontal, 10).padding(.vertical, 4)
-                                .background(Color.catalogSlate, in: .capsule)
-                                .foregroundStyle(Color.catalogCyan)
+                                .background(StreetTheme.slate, in: .capsule)
+                                .foregroundStyle(StreetTheme.cyan)
                                 .frame(minWidth: 44, minHeight: 44)
                         }
-                        .accessibilityLabel("\(city.label) の壁へ移動")
-                        .accessibilityIdentifier("map.city.\(city.rawValue)")
+                        .accessibilityLabel("\(city.city) の壁へ移動")
+                        .accessibilityIdentifier("map.city.\(city.id)")
                     }
                 }
             }

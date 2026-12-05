@@ -9,16 +9,15 @@ struct StreetTarget: Equatable {
 final class StreetNavigation {
     enum Tab: Int { case street, spray, map, feed }
     var tab = Tab.street
-    var mapFocus: MapSpotF?
     var streetTarget: StreetTarget? {
         didSet { if streetTarget != nil { tab = .street } }
     }
     let studio = SprayStudio()
 
     func openInSpray(wallStyle: StreetWallStyle, reward: RewardF?) async throws {
+        if let reward { try await studio.equip(reward) }
         studio.virtual.can.material = wallStyle.material
         studio.light = wallStyle.light
-        if let reward { try await studio.equip(reward) }
         tab = .spray
     }
 }
@@ -91,11 +90,21 @@ private struct StreetTabs: UIViewControllerRepresentable {
         let route = navigation
         let street = StreetScreen(store: store, navigation: route, camera: route.studio.camera, openInSpray: route.openInSpray)
         let spray = SprayScreen(store: store, studio: route.studio)
-        let map = MapScreen(worksStore: store.works, location: LocationService(), workPinProvider: CatalogWorkPinProvider(),
-                            focusRequest: Bindable(route).mapFocus)
-        let feed = WorksListView(store: store.works) { work in
-            if let spot = store.works.mapSpot(for: work) { route.mapFocus = spot; route.tab = .map }
-        }
+        let map = StreetMapScreen(store: store, onOpenSpotInStreet: { spot in
+            if let id = spot.workId { route.streetTarget = StreetTarget(workId: id, openDropSheet: false) }
+        }, onOpenDropInStreet: { drop in
+            route.streetTarget = StreetTarget(workId: drop.workId, openDropSheet: true)
+        })
+        let feed = FeedProfileScreen(store: store, onOpenWorkInStreet: { item in
+            route.streetTarget = StreetTarget(workId: item.workId, openDropSheet: false)
+        }, onOpenDropInStreet: { item in
+            route.streetTarget = StreetTarget(workId: item.workId, openDropSheet: true)
+        }, onEquipAndSpray: { reward in
+            let source = store.locker.items.first { $0.reward.id == reward.id }?.source
+            let spot = store.spots.first { source != nil && $0.dropId == source }
+            let material = CatalogWall.resolve(spot?.workId ?? "", spot: spot).material
+            try await route.openInSpray(wallStyle: StreetWallStyle(material: material, light: route.studio.light), reward: reward)
+        })
 
         func host(_ view: some View, _ title: String, _ label: String, _ symbol: String,
                   _ tab: StreetNavigation.Tab) -> UIViewController {
@@ -111,7 +120,7 @@ private struct StreetTabs: UIViewControllerRepresentable {
             host(street, "Street", "ストリート", "viewfinder", .street),
             host(spray, "Spray", "スプレー", "paintbrush.pointed.fill", .spray),
             host(map, "Map", "マップ", "map.fill", .map),
-            host(feed, "Feed", "作品", "rectangle.stack.fill", .feed)
+            host(feed, "Feed", "フィードとプロフィール", "rectangle.stack.fill", .feed)
         ]
         return tabs
     }

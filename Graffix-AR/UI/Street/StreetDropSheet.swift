@@ -21,7 +21,7 @@ struct StreetDropSheet: View {
                 if let spot = gallery.piece?.spot {
                     Text(spot.title + (spot.practiceOnly ? "  ·  練習用" : "")).font(.subheadline)
                 }
-                DropCountdown(store: store, drop: drop, decision: gallery.piece?.dropStatus)
+                DropCountdown(store: store, drop: drop, decision: gallery.piece?.windowStatus)
                 HStack(spacing: 14) {
                     Image(systemName: drop.reward.kind == .ink ? "drop.fill" : "paintbrush.pointed.fill")
                         .font(.title).foregroundStyle(Color(ink: drop.reward.color))
@@ -42,8 +42,7 @@ struct StreetDropSheet: View {
                 }
                 if receipt?.rewardId != nil || gallery.piece?.dropStatus == .alreadyClaimed {
                     Button { run {
-                        let reward = try await store.equip(drop.reward.id)
-                        try await onEquip(reward)
+                        try await store.equip(drop.reward.id, loading: onEquip)
                         dismiss()
                     } } label: { Label("装備して Spray", systemImage: "paintbrush.pointed.fill") }
                         .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan, filled: true))
@@ -83,43 +82,6 @@ struct StreetDropSheet: View {
         Task {
             defer { busy = false }
             do { try await action() } catch { message = error.streetMessage }
-        }
-    }
-}
-
-extension ClaimDecisionF {
-    var label: String {
-        switch self {
-        case .eligible: "現地を確認しました"
-        case .alreadyClaimed: "Locker に獲得済み"
-        case .tooFar: "獲得には現地の位置情報が必要です"
-        case .upcoming: "開催前"
-        case .ended: "開催終了"
-        case .invalidDrop: "獲得情報を取得できません"
-        }
-    }
-    var live: Bool { self == .eligible || self == .tooFar }
-}
-
-struct DropCountdown: View {
-    let store: StreetAppStore
-    let drop: WallDropF
-    let decision: ClaimDecisionF?
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let end = Date(timeIntervalSince1970: Double(drop.endMs) / 1000)
-            let now = Date(timeIntervalSince1970: Double(store.nowMs()) / 1000)
-            if decision == .upcoming {
-                let start = Date(timeIntervalSince1970: Double(drop.startMs) / 1000)
-                Text(start.formatted(date: .abbreviated, time: .shortened) + " 開催").font(StreetTheme.telemetry)
-            } else if now < end && decision?.live == true {
-                Label("残り " + Duration.seconds(end.timeIntervalSince(now)).formatted(.units(
-                    allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2)), systemImage: "timer")
-                    .font(StreetTheme.telemetry).foregroundStyle(StreetTheme.magenta)
-            } else {
-                Text(end.formatted(date: .abbreviated, time: .shortened) + " 終了").font(StreetTheme.telemetry)
-            }
         }
     }
 }

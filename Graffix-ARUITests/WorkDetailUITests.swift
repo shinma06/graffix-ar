@@ -2,7 +2,7 @@ import XCTest
 
 /// 作品詳細（シーンシミュレーション・タイムラプス）の UI テスト。
 /// AR は Simulator で動かないので、決定的な保存作品をシードして
-/// 「作品」タブから詳細を開き、操作に応じてプレビューと進捗が変わることを確かめる。
+/// Feed の Profile から作品スタジオを開き、操作に応じてプレビューと進捗が変わることを確かめる。
 @MainActor
 final class WorkDetailUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -15,10 +15,9 @@ final class WorkDetailUITests: XCTestCase {
         let reconstructed = app.buttons["worksList.row.\(WorkFixtures.reconstructed.id)"]
         XCTAssertTrue(recorded.waitForExistence(timeout: 10))
         XCTAssertTrue(reconstructed.exists)
-        XCTAssertTrue(app.staticTexts[WorkFixtures.recorded.title].exists)
-        XCTAssertTrue(app.staticTexts[WorkFixtures.reconstructed.title].exists)
-        // 新しい作品が上。
-        XCTAssertLessThan(recorded.frame.minY, reconstructed.frame.minY)
+        XCTAssertTrue(recorded.label.contains(WorkFixtures.recorded.title))
+        XCTAssertTrue(reconstructed.label.contains(WorkFixtures.reconstructed.title))
+        XCTAssertTrue(recorded.frame.minY < reconstructed.frame.minY || recorded.frame.minX < reconstructed.frame.minX)
         attachScreenshot("01-works-list")
     }
 
@@ -47,21 +46,25 @@ final class WorkDetailUITests: XCTestCase {
         XCTAssertTrue(materialSwatch.isSelected, "初期状態は「素材の色」")
         let swatch = app.buttons["workDetail.scene.wallColor.black"]
         XCTAssertTrue(swatch.exists)
+        app.reveal(swatch)
         swatch.tap()
         image = changedImage(of: preview, from: image, after: "壁色 → ブラック")
         XCTAssertTrue(swatch.isSelected, "選んだ壁色が選択状態になる")
         XCTAssertFalse(materialSwatch.isSelected)
         attachScreenshot("04-scene-night-brick-color")
 
+        app.reveal(materialSwatch)
         materialSwatch.tap()
         image = changedImage(of: preview, from: image, after: "壁色 → 素材の色")
         XCTAssertTrue(materialSwatch.isSelected, "「素材の色」に戻せる")
+        app.reveal(swatch)
         swatch.tap()
         image = changedImage(of: preview, from: image, after: "壁色 → ブラック（再）")
 
         let captionBefore = caption.label
         let slider = app.sliders["workDetail.scene.distance"]
         XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        app.reveal(slider)
         slider.adjust(toNormalizedSliderPosition: 0.9)
         image = changedImage(of: preview, from: image, after: "視距離スライダー")
         XCTAssertNotEqual(caption.label, captionBefore, "視距離・視野の幅の表示が更新される")
@@ -79,8 +82,8 @@ final class WorkDetailUITests: XCTestCase {
         let play = app.buttons["workDetail.timelapse.playPause"]
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertTrue(play.exists)
-        XCTAssertFalse(app.staticTexts["workDetail.timelapse.legacyNote"].exists,
-                       "記録時刻のある作品には旧形式の注記を出さない")
+        XCTAssertFalse(app.staticTexts["workDetail.timelapse.timingNote"].exists,
+                       "記録時刻のある作品には取込作品の注記を出さない")
 
         // 初期表示は最終フレーム（完成画像）。
         let initial = progress(status)
@@ -157,8 +160,8 @@ final class WorkDetailUITests: XCTestCase {
         selectSegment("workDetail.mode", "タイムラプス")
         let status = app.staticTexts["workDetail.timelapse.status"]
         XCTAssertTrue(status.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["workDetail.timelapse.legacyNote"].exists,
-                      "時刻のない旧形式の注記が出る")
+        XCTAssertTrue(app.staticTexts["workDetail.timelapse.timingNote"].exists,
+                      "時刻のない取込作品の注記が出る")
         let initial = progress(status)
         XCTAssertEqual(initial.strokeCount, 2)
         XCTAssertGreaterThan(initial.duration, 0)
@@ -178,7 +181,7 @@ final class WorkDetailUITests: XCTestCase {
             self.parse($0.label).map { abs($0.seconds - initial.duration) < 0.05 } ?? false
         }
         waitFor(play, "再生終了で自動停止") { $0.label == "再生" }
-        _ = changedImage(of: preview, from: startImage, after: "旧形式の再生")
+        _ = changedImage(of: preview, from: startImage, after: "取込作品の再生")
         attachScreenshot("12-imported-timelapse-finished")
     }
 
@@ -190,17 +193,17 @@ final class WorkDetailUITests: XCTestCase {
         app.launchArguments += [WorkFixtures.launchArgument]
         app.launchEnvironment[WorkFixtures.environmentKey] = WorkFixtures.environmentPayload()
         app.launch()
-        let tab = app.tabBars.buttons["作品"].firstMatch
+        let tab = app.buttons["tab.feed"].firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 20), "作品タブ")
         tab.tap()
-        XCTAssertTrue(app.navigationBars["作品"].waitForExistence(timeout: 10))
+        selectSegment("feed.section", "Profile")
     }
 
     private func openWork(_ fixture: WorkFixtures.Fixture) {
         let row = app.buttons["worksList.row.\(fixture.id)"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10), fixture.title)
+        app.reveal(row)
         row.tap()
-        XCTAssertTrue(app.navigationBars[fixture.title].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["作品スタジオ"].waitForExistence(timeout: 10))
     }
 
     private func selectSegment(_ pickerID: String, _ title: String) {

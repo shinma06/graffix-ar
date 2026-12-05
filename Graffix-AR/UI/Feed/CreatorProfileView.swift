@@ -26,13 +26,13 @@ struct CreatorProfileView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(profile.name, systemImage: "person.crop.circle.fill")
                         .font(.title2.bold()).accessibilityIdentifier("profile.name")
-                    Text("@\(profile.id)").font(.headline).foregroundStyle(Color.catalogViolet)
+                    Text("@\(profile.id)").font(.headline).foregroundStyle(StreetTheme.violet)
                     if !mine {
                         let following = store.followed.contains(creatorID)
                         Button { store.setFollowing(creatorID, enabled: !following) } label: {
                             Label(following ? "フォロー中" : "フォローする", systemImage: following ? "checkmark" : "plus")
                         }
-                        .buttonStyle(CatalogButtonStyle(filled: following))
+                        .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan, filled: following))
                         .accessibilityValue(following ? "フォロー中" : "未フォロー")
                         .accessibilityIdentifier("profile.follow")
                     }
@@ -56,7 +56,7 @@ struct CreatorProfileView: View {
                     Button(action: onLocker) {
                         Label("Ink & Cap Locker を開く", systemImage: "shippingbox")
                     }
-                    .buttonStyle(CatalogButtonStyle(accent: .catalogMagenta))
+                    .buttonStyle(StreetControlStyle(tint: StreetTheme.magenta))
                     .accessibilityIdentifier("profile.locker")
                 }
                 let drafts = mine ? store.works.works : []
@@ -101,7 +101,7 @@ struct CreatorProfileView: View {
 
     private func stat(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.title2.bold().monospacedDigit()).foregroundStyle(Color.catalogCyan)
+            Text(value).font(.title2.bold().monospacedDigit()).foregroundStyle(StreetTheme.cyan)
             Text(title).font(.subheadline)
         }
         .accessibilityElement(children: .combine)
@@ -137,7 +137,7 @@ struct CreatorProfileView: View {
         } label: {
             Label(title, systemImage: "arrow.up.right.square")
         }
-        .buttonStyle(CatalogButtonStyle(accent: .catalogViolet))
+        .buttonStyle(StreetControlStyle(tint: StreetTheme.violet))
         .accessibilityIdentifier("profile.link.\(link.service.key)")
     }
 

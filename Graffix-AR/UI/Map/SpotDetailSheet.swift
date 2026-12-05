@@ -5,7 +5,7 @@ struct SpotDetailSheet: View {
     let pin: RadarPin
     let snapshot: StreetRadarSnapshot
     let onOpenSpotInStreet: (SpotF) -> Void
-    let onOpenDropInStreet: (DropF) -> Void
+    let onOpenDropInStreet: (WallDropF) -> Void
     @State private var notice: String?
     @State private var subscribing = false
     @State private var retry = 0
@@ -25,7 +25,7 @@ struct SpotDetailSheet: View {
                     VStack(alignment: .leading, spacing: 5) {
                         if spot.practiceOnly {
                             Label("ショーケースの練習地点", systemImage: "map")
-                                .font(.subheadline.bold()).foregroundStyle(Color.catalogAmber)
+                                .font(.subheadline.bold()).foregroundStyle(StreetTheme.amber)
                         }
                         Text(spot.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     }
@@ -45,7 +45,8 @@ struct SpotDetailSheet: View {
                 Button { onOpenSpotInStreet(spot) } label: {
                     Label("Street で覗く", systemImage: "viewfinder").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(CatalogButtonStyle(filled: true))
+                .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan, filled: true))
+                .disabled(spot.workId == nil)
                 .accessibilityIdentifier("map.spot.openStreet")
                 let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
                                                            : AnyLayout(HStackLayout(spacing: 6))
@@ -55,13 +56,13 @@ struct SpotDetailSheet: View {
                             Label(piece?.dropStatus == .alreadyClaimed ? "獲得済み DROP を見る" : "Street で DROP を確認",
                                   systemImage: "shippingbox")
                         }
-                        .buttonStyle(CatalogButtonStyle(accent: .catalogMagenta))
+                        .buttonStyle(StreetControlStyle(tint: StreetTheme.magenta))
                         .accessibilityIdentifier("map.spot.openDrop")
                     }
                     CatalogAction {
                         guard store.openWalkingRoute(to: spot) else { throw DiscoveryError.walkingRoute }
                     } label: { Label("徒歩案内", systemImage: "figure.walk") }
-                    .buttonStyle(CatalogButtonStyle())
+                    .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan))
                     .accessibilityLabel("マップで徒歩案内")
                     .accessibilityIdentifier("map.spot.walk")
                 }
@@ -77,7 +78,7 @@ struct SpotDetailSheet: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Label("\(drop.trackTitle)  /  \(drop.musicCreator)", systemImage: "record.circle")
                                 .font(.headline)
-                            DropWindowLabel(drop: drop, piece: piece)
+                            DropCountdown(store: store, drop: drop, decision: piece?.windowStatus)
                                 .accessibilityIdentifier("map.spot.window")
                             Divider()
                             RewardSwatch(reward: drop.reward)
@@ -96,7 +97,7 @@ struct SpotDetailSheet: View {
                     }
                 }
                 .disabled(subscribing)
-                .tint(Color.catalogEmerald)
+                .tint(StreetTheme.emerald)
                 .catalogPanel()
                 .accessibilityIdentifier(store.location.subscribed ? "map.unsubscribe" : "map.subscribe")
                 #if DEBUG && targetEnvironment(simulator)
@@ -108,20 +109,20 @@ struct SpotDetailSheet: View {
                     } label: {
                         Label("ここへテレポート", systemImage: "location.viewfinder")
                     }
-                    .buttonStyle(CatalogButtonStyle(accent: .catalogViolet))
+                    .buttonStyle(StreetControlStyle(tint: StreetTheme.violet))
                     .accessibilityIdentifier("map.spot.teleport")
                 }
                 #endif
-                if let notice { Text(notice).font(.subheadline).foregroundStyle(Color.catalogAmber) }
+                if let notice { Text(notice).font(.subheadline).foregroundStyle(StreetTheme.amber) }
                 if store.selectedSpot?.spot.id != spot.id && notice != nil {
                     Button("地点を再読込") { retry += 1 }.accessibilityIdentifier("map.spot.retry")
                 }
             }
             .padding(20)
         }
-        .background(Color.catalogAsphalt)
-        .foregroundStyle(Color.catalogSilver)
-        .tint(Color.catalogCyan)
+        .background(StreetTheme.asphalt)
+        .foregroundStyle(StreetTheme.chrome)
+        .tint(StreetTheme.cyan)
         .preferredColorScheme(.dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.spot.detail")
@@ -156,33 +157,8 @@ struct WallFreshnessBadge: View {
         Label("鮮度 \(Double(freshness.opacityBps) / 10_000, format: .percent.precision(.fractionLength(0)))",
               systemImage: "waveform.path.ecg")
             .font(.caption.bold().monospacedDigit())
-            .foregroundStyle(Color.catalogCyan)
+            .foregroundStyle(StreetTheme.cyan)
             .padding(6)
-            .background(Color.catalogAsphalt, in: .capsule)
-    }
-}
-
-struct DropWindowLabel: View {
-    let drop: WallDropF
-    let piece: StreetPiece?
-
-    var body: some View {
-        let start = Date(timeIntervalSince1970: Double(drop.startMs) / 1000)
-        let end = Date(timeIntervalSince1970: Double(drop.endMs) / 1000)
-        VStack(alignment: .leading, spacing: 4) {
-            if let status = piece?.windowStatus {
-                Label(status.liveWindow ? "LIVE DROP" : status.catalogLabel,
-                      systemImage: status.liveWindow ? "bolt.fill" : "calendar")
-                    .font(.subheadline.bold()).foregroundStyle(Color.catalogMagenta)
-            }
-            Text("\(start.formatted(date: .abbreviated, time: .shortened)) – \(end.formatted(date: .abbreviated, time: .shortened))")
-                .font(.caption.monospacedDigit())
-            if let piece, piece.windowStatus?.liveWindow == true {
-                let reference = Date(timeIntervalSince1970: Double(piece.observedAtMs) / 1000)
-                Text("終了 \(RelativeDateTimeFormatter().localizedString(for: end, relativeTo: reference))")
-                    .font(.subheadline.monospacedDigit())
-            }
-        }
-        .accessibilityElement(children: .combine)
+            .background(StreetTheme.asphalt, in: .capsule)
     }
 }

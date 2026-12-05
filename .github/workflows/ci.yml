@@ -45,7 +45,7 @@ jobs:
     name: iOS app (Xcode)
     # Newest macOS image (macOS 27); it is the only one with the iOS 27 SDK.
     runs-on: xcode-27
-    # Setup and builds (~30 min worst case) + UI-test step (55) + summary and upload.
+    # Build, run both Simulator suites once and retain their result bundles.
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
@@ -109,7 +109,7 @@ jobs:
           ')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           python3 scripts/ci-timeout.py 600 xcrun simctl bootstatus "$udid" -b
-      - name: Wall Renderer, sensory and Street unit tests (iOS 27 Simulator)
+      - name: Street・Spray・Map・Feed と描画・収集の単体テスト（iOS 27）
         timeout-minutes: 12
         env:
           UDID: ${{ steps.sim.outputs.udid }}
@@ -119,57 +119,38 @@ jobs:
             -destination "platform=iOS Simulator,id=$UDID" \
             -derivedDataPath build/DerivedData-sim -resultBundlePath build/UnitTests.xcresult \
             -parallel-testing-enabled NO -only-testing:Graffix-ARTests CODE_SIGNING_ALLOWED=NO
-      - name: UI tests (works detail, iOS 27 Simulator)
-        # XCTest bounds individual cases. The independent process-group deadline also
-        # covers app launch, a wedged runner, log streaming and xcresult finalization.
-        # Worst case: attempt (1200s) + shutdown (60s) + boot (600s) + relaunch attempt (1200s) = 51 min.
-        timeout-minutes: 55
+      - name: 4タブの UI テストと原寸スクリーンショット（iOS 27）
+        timeout-minutes: 35
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
-          # The default `bash -e` shell has no pipefail; without it `| tee` hides xcodebuild's exit code.
-          set -o pipefail
-          run_tests() {
-            bundle=$1 log=$2
-            shift 2
-            python3 scripts/ci-timeout.py 1200 bash -o pipefail -c '
-              log=$1
-              shift
-              xcodebuild test "$@" 2>&1 | tee "$log"
-            ' uitest "$log" \
-              -project Graffix-AR.xcodeproj -scheme Graffix-AR \
-              -destination "platform=iOS Simulator,id=$UDID" \
-              -derivedDataPath build/DerivedData-uitest \
-              -resultBundlePath "$bundle" \
-              -test-timeouts-enabled YES \
-              -default-test-execution-time-allowance 240 \
-              -maximum-test-execution-time-allowance 300 \
-              -skip-testing:Graffix-ARTests -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
-              "$@" CODE_SIGNING_ALLOWED=NO
-          }
-          status=0
-          run_tests build/UITests.xcresult build/uitest-1.log || status=$?
-          [ "$status" -eq 0 ] && exit 0
-          if [ "$status" -eq 124 ] || ! grep -q "^Test Case '.*' started" build/uitest-1.log; then
-            echo "::warning title=UI tests relaunched::xcodebuild test failed (exit $status) or exceeded the attempt deadline; rebooting the simulator and running the whole suite once more."
-            python3 scripts/ci-timeout.py 60 xcrun simctl shutdown "$UDID" || true
-            python3 scripts/ci-timeout.py 600 xcrun simctl bootstatus "$UDID" -b
-            status=0
-            run_tests build/UITests-relaunch.xcresult build/uitest-2.log || status=$?
-            exit "$status"
-          fi
-          failed=$(python3 scripts/ci-uitest-results.py failed build/UITests.xcresult)
-          interrupted=$(python3 scripts/ci-uitest-results.py interrupted build/UITests.xcresult)
-          [ -n "$failed" ] && echo "::error title=UI tests failed::failed in all runs: ${failed//$'\n'/ }"
-          if [ -n "$interrupted" ]; then
-            echo "::warning title=UI tests re-run::timed out or runner died (ran once, not retried by Xcode); running once more: ${interrupted//$'\n'/ }"
-            only=()
-            for t in $interrupted; do only+=("-only-testing:$t"); done
-            rerun=0
-            run_tests build/UITests-rerun.xcresult build/uitest-rerun.log "${only[@]}" || rerun=$?
-            [ -z "$failed" ] && exit "$rerun"
-          fi
-          exit "$status"
+          python3 scripts/ci-timeout.py 1920 xcodebuild test \
+            -project Graffix-AR.xcodeproj -scheme Graffix-AR \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build/DerivedData-sim -resultBundlePath build/UITests.xcresult \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 390 \
+            -maximum-test-execution-time-allowance 480 -collect-test-diagnostics never \
+            -parallel-testing-enabled NO -only-testing:Graffix-ARUITests CODE_SIGNING_ALLOWED=NO
+      - name: iPhone SE の Street・Spray 操作（iOS 27）
+        timeout-minutes: 24
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          runtime=$(xcrun simctl list devices -j | python3 -c '
+          import json, os, sys
+          print(next(runtime for runtime, devices in json.load(sys.stdin)["devices"].items()
+                     if any(device["udid"] == os.environ["UDID"] for device in devices)))
+          ')
+          compact=$(xcrun simctl create "Graffix Compact" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$runtime")
+          trap 'xcrun simctl delete "$compact"' EXIT
+          python3 scripts/ci-timeout.py 480 xcrun simctl bootstatus "$compact" -b
+          python3 scripts/ci-timeout.py 890 xcodebuild test-without-building \
+            -project Graffix-AR.xcodeproj -scheme Graffix-AR \
+            -destination "platform=iOS Simulator,id=$compact" \
+            -derivedDataPath build/DerivedData-sim -resultBundlePath build/UITests-compact.xcresult \
+            -parallel-testing-enabled NO -collect-test-diagnostics never \
+            -only-testing:Graffix-ARUITests/StreetSprayUITests/testStreetLightingReplayReactionsAndOnSiteReward \
+            -only-testing:Graffix-ARUITests/StreetSprayUITests/testSprayOnSquareWallLayerEditsAndSavedGFXC
       - name: UI test summary (runs, retries, durations)
         if: always() && steps.sim.outcome == 'success'
         run: python3 scripts/ci-uitest-results.py summary build/UITests*.xcresult
@@ -178,7 +159,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: UITests-xcresult
-          path: |
-            build/*.xcresult
-            build/uitest-*.log
+          path: build/*.xcresult
           if-no-files-found: warn

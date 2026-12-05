@@ -19,11 +19,7 @@ struct LockerReward: Identifiable {
     }
 
     @MainActor func equip(in store: StreetAppStore, onEquipAndSpray: (RewardF) async throws -> Void) async throws {
-        guard let unlocked = store.locker.items.first(where: { $0.reward.id == id }) else { throw CoreError.NotEntitled }
-        try Task.checkCancellation()
-        try await onEquipAndSpray(unlocked.reward)
-        // Spray が装填して画面を切り替えた後でも、成功した装備を記録する。
-        _ = try await store.equip(id)
+        try await store.equip(id, loading: onEquipAndSpray)
     }
 
     var usage: String {
@@ -55,7 +51,7 @@ struct InkCapLockerView: View {
         LazyVStack(alignment: .leading, spacing: 14) {
             Text("Ink & Cap Locker").font(.title2.bold()).accessibilityAddTraits(.isHeader)
             Text("\(store.locker.items.count) / \(rewards.count) 獲得").font(.headline.monospacedDigit())
-                .foregroundStyle(Color.catalogCyan)
+                .foregroundStyle(StreetTheme.cyan)
             ForEach(rewards) { row in
                 VStack(alignment: .leading, spacing: 12) {
                     let equipped = row.owned?.equipped == true
@@ -64,7 +60,7 @@ struct InkCapLockerView: View {
                     Label("\(row.reward.kind == .ink ? "限定インク" : "シグネチャーキャップ")  ·  \(status)",
                           systemImage: symbol)
                         .font(.subheadline.bold())
-                        .foregroundStyle(row.owned == nil ? Color.catalogSilver : .catalogEmerald)
+                        .foregroundStyle(row.owned == nil ? StreetTheme.chrome : StreetTheme.emerald)
                     RewardSwatch(reward: row.reward)
                     Text(row.usage).font(.subheadline)
                     if let edition = row.edition {
@@ -86,7 +82,7 @@ struct InkCapLockerView: View {
                         } label: {
                             Label("装備して Spray", systemImage: "paintbrush.pointed.fill").frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(CatalogButtonStyle(filled: true))
+                        .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan, filled: true))
                         .disabled(equipping)
                         .accessibilityIdentifier("locker.equip")
                     }

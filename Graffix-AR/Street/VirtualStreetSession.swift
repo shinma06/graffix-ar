@@ -22,10 +22,23 @@ private enum VirtualInk: Equatable, Sendable {
     case palette(SprayColorF), custom(ColorF)
 }
 
+/// SwiftUI のタッチ時刻の原点は端末時計と異なり得る。押下に時計を合わせ、標本間の時間を保つ。
+struct StrokeEventClock {
+    private var origin: (event: Date, instant: ContinuousClock.Instant)?
+
+    mutating func time(for event: Date, received: ContinuousClock.Instant = .now) -> ContinuousClock.Instant {
+        guard let origin else {
+            origin = (event, received)
+            return received
+        }
+        return min(received, origin.instant + .seconds(max(0, event.timeIntervalSince(origin.event))))
+    }
+}
+
 struct VirtualCanInput: Sendable {
     var material: WallMaterialF = .concrete
     var lighting = StreetLightingPreset.day
-    var distanceMm = 300
+    var distanceMm = 200
     var tiltDegrees = 0.0
     var pressurePercent = 100.0
     var cap: SprayCapF = .nyFat
@@ -180,6 +193,7 @@ final class VirtualStreetSession {
     }
     @ObservationIgnored private var touches: [Touch] = []
     @ObservationIgnored private var lastTouch: Touch?
+    @ObservationIgnored private var holding = false
     @ObservationIgnored private var deliveringTouches = false
     @ObservationIgnored private var drained: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private weak var output: (any SensoryOutputSink)?
@@ -216,11 +230,11 @@ final class VirtualStreetSession {
 
     private func enqueue(_ point: CGPoint, in rect: CGRect, time: ContinuousClock.Instant, pressed: Bool) {
         let last = touches.last ?? lastTouch
-        guard last?.point != point || last?.rect != rect || last?.pressed != pressed else { return }
+        if !pressed && last?.pressed != true { return }
         touches.append(Touch(point: point, rect: rect, time: max(time, last?.time ?? time), pressed: pressed))
     }
 
-    private func inputs(through now: ContinuousClock.Instant) -> [(ContinuousClock.Instant, VirtualCanInput)] {
+    func inputs(through now: ContinuousClock.Instant) -> [(ContinuousClock.Instant, VirtualCanInput)] {
         let ready = touches.prefix { $0.time <= now }
         var result: [(ContinuousClock.Instant, VirtualCanInput)] = []
         for touch in ready {
@@ -228,16 +242,19 @@ final class VirtualStreetSession {
             input.spraying = touch.pressed
             input.aim(at: touch.point, in: touch.rect)
             result.append((touch.time, input))
+            // UIKit の位置が動いた区間は、次の観測まで Core に補間させる。
+            // 同じ位置での押下・静止を観測した場合だけ、フレーム時計で塗りを足す。
+            holding = touch.pressed && (lastTouch?.pressed != true || lastTouch?.point == touch.point)
             lastTouch = touch
         }
         touches.removeFirst(ready.count)
         // 指が止まったら最後の点で噴射を続ける。移動中はタッチの時刻だけで進める。
         if let lastTouch, lastTouch.pressed {
-            if touches.isEmpty && now - lastTouch.time >= .milliseconds(50) {
+            if holding && touches.isEmpty && result.isEmpty {
                 var input = can
                 input.spraying = true
                 input.aim(at: lastTouch.point, in: lastTouch.rect)
-                result.append((now - .milliseconds(16), input))
+                result.append((now, input))
             }
         } else {
             var input = can
@@ -250,6 +267,7 @@ final class VirtualStreetSession {
     private func clearInput() {
         touches.removeAll(keepingCapacity: true)
         lastTouch = nil
+        holding = false
         can.spraying = false
     }
 
