@@ -155,19 +155,27 @@ final class ReelRecorder {
         let start = clock.now
         let writer = try StreetVideoWriter(width: 1080, height: 1920, fps: CMTimeScale(fps), bitrate: 8_000_000)
         return try await writer.write {
+            let frameLimit = fps * 30
+            let limit = start + .seconds(30)
             var index = 0
-            while index < fps * 30 {
+            while index < frameLimit {
                 try Task.checkCancellation()
                 let deadline = start + .nanoseconds(Int64(index) * 1_000_000_000 / Int64(fps))
-                if let end = stopTime.withLock({ $0 }), index > 0 && deadline >= end { break }
                 try await clock.sleep(until: deadline)
-                if let end = stopTime.withLock({ $0 }), index > 0 && deadline >= end { break }
-                let nextDeadline = deadline + .seconds(1 / Double(fps))
-                // 遅れた表示を二重取得しない。最後に表示した合成画像で実時間の尺を保つ。
-                if index > 0 && nextDeadline <= clock.now {
+                let cutoff = min(stopTime.withLock { $0 } ?? limit, limit)
+                if index > 0 && deadline >= cutoff { break }
+                let capturedAt = clock.now
+                if index > 0 && capturedAt >= cutoff {
+                    // 停止後に書き出す残りのコマでは最後の表示を保つ。
                     try await writer.repeatFrame()
                 } else {
                     let image = try await source()
+                    let slot = index == 0 ? 0 : min(frameLimit - 1, Int(start.duration(to: capturedAt).secondsValue * Double(fps)))
+                    // 遅延時も新しい壁を取得する。その時刻までの欠けたコマだけを前の画像で埋める。
+                    while index < slot {
+                        try await writer.repeatFrame()
+                        index += 1
+                    }
                     try await writer.append(image, credit: credit)
                 }
                 index += 1

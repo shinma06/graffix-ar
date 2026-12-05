@@ -83,7 +83,7 @@ W1-B は確保済みの容量と要求容量を照合し、W2-A は同じ GPU �
 
 現行の `workDetail.timelapse.legacyNote` は記録時刻のない作品の表示と回帰テストで使う。Wave 3 が `WorkDetailView` を置換するまで保持し、置換時に取込済み作品の説明とテストを同時更新する。
 
-仮想入力のスライダーは VoiceOver の増減に対応。Scene と Virtual は Day/Dusk/Night × Concrete/Brick/MetalShutter。AR Reel は縦1080×1920、30 fps、最大30秒の H.264、権利確認済みのアプリ生成音のみ任意で含む。Timelapse MP4 は横1920×1080、30 fps、最大60秒、末尾45フレームは完成画。作品の縦横比を保ち余白を入れる。×1/2/4/8 再生・シーク、書出しの進捗・取消を備える。音楽リンクの再生音や周囲のマイク音を自動収録しない。
+仮想入力のスライダーは VoiceOver の増減に対応。Scene と Virtual は Day/Dusk/Night × Concrete/Brick/MetalShutter。AR Reel は取得に遅延があるとき、次の壁画像を取得時刻のコマに置き、間のコマを直前の画像で埋める。停止後の尺には最後の表示を使う。AR Reel は縦1080×1920、30 fps、最大30秒の H.264、権利確認済みのアプリ生成音のみ任意で含む。Timelapse MP4 は横1920×1080、30 fps、最大60秒、末尾45フレームは完成画。作品の縦横比を保ち余白を入れる。×1/2/4/8 再生・シーク、書出しの進捗・取消を備える。音楽リンクの再生音や周囲のマイク音を自動収録しない。
 
 Simulator は Debug 引数で専用ストア・固定時計・壁・照度・位置・人物マスク・共有先記録を注入する。Day/Night の画像、パッチ二面、音指令、獲得前後、動画のデコード結果を assert して xcresult に付ける。実写の壁、人物遮蔽、音・手応えの観察条件は[受入表](../verification/ACCEPTANCE_MATRIX.md)に従う。
 

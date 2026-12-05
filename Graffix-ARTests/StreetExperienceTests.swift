@@ -479,11 +479,13 @@ struct StreetExperienceTests {
         var captures = 0
         let frame = UIColor.systemOrange
         let source = StreetCaptureService {
+            // 意図的に30 fpsの一枠より遅い取得にし、追いつき処理に新しい映像が届くことを検査する。
+            if captures > 0 { try await Task.sleep(for: .milliseconds(80)) }
             captures += 1
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             return try #require(UIGraphicsImageRenderer(size: CGSize(width: 540, height: 960), format: format).image { ctx in
-                (captures.isMultiple(of: 2) ? frame : UIColor.systemTeal).setFill()
+                (captures == 2 ? frame : UIColor.systemTeal).setFill()
                 ctx.fill(CGRect(x: 0, y: 0, width: 540, height: 960))
             }.cgImage)
         }
@@ -506,7 +508,7 @@ struct StreetExperienceTests {
             catch { recordingError = error; throw error }
         }
         defer { recording.cancel() }
-        try await until { captures >= 5 || recordingError != nil }
+        try await until(timeout: .seconds(60)) { captures >= 3 || recordingError != nil }
         if let recordingError { throw recordingError }
         source.reel.stop()
         let reel = try await recording.value
@@ -519,8 +521,16 @@ struct StreetExperienceTests {
         #expect(rate == 30)
         let duration = try await asset.load(.duration).seconds
         #expect(duration > 0 && duration <= 30)
-        let decoded = try await AVAssetImageGenerator(asset: asset).image(at: .zero).image
+        let decoder = AVAssetImageGenerator(asset: asset)
+        decoder.requestedTimeToleranceBefore = .zero
+        decoder.requestedTimeToleranceAfter = .zero
+        let decoded = try await decoder.image(at: .zero).image
         #expect(decoded.width == 1080 && decoded.height == 1920)
+        let end = CMTimeSubtract(try await asset.load(.duration), CMTime(value: 1, timescale: 30))
+        let final = try await decoder.image(at: end).image
+        let firstColor = try pixel(decoded, at: CGPoint(x: 540, y: 960))
+        let lastColor = try pixel(final, at: CGPoint(x: 540, y: 960))
+        #expect(firstColor[0] > firstColor[2] && lastColor[2] > lastColor[0])
         Attachment.record(Array(try Data(contentsOf: reel.url)), named: "street-reel.mp4")
         #expect(try await asset.loadTracks(withMediaType: .audio).isEmpty)
         let cancelled = Task { try await source.recordReel() }
