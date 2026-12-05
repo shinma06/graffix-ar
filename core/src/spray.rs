@@ -104,7 +104,7 @@ pub struct Batch {
     pub flow: u16,
     pub gain: u16,
 }
-// One tick covers at most 100 ms plus the previous fractional interval (<16 ms).
+// A 100 ms tick can round to 101 ms. The previous partial interval adds at most 15 ms.
 fn sample_steps(first: bool, spatial: bool, distance_steps: u32, elapsed: u32) -> (u32, u32) {
     if first {
         (1, 0)
@@ -314,7 +314,7 @@ mod proofs {
         let flow: u16 = kani::any();
         let elapsed: u32 = kani::any();
         let previous: u32 = kani::any();
-        kani::assume(flow <= 10_000 && elapsed <= 115 && previous < 16);
+        kani::assume(flow <= 10_000 && elapsed <= 400_000 && previous < 16);
         let mut remainder = previous;
         let mass = interval_mass(flow, elapsed, &mut remainder);
         assert!(remainder < 16);
@@ -325,7 +325,7 @@ mod proofs {
     fn dose_schedule_starts_with_exact_mass() {
         let mass = kani::any::<u32>();
         let steps = u32::from(kani::any::<u8>());
-        kani::assume(steps > 0 && steps <= 64 && mass <= 71_875 && mass <= 10_000 * steps);
+        kani::assume(steps > 0 && steps <= 64 && mass <= 10_000 * steps);
         let split = Doses::new(mass, steps);
         assert_eq!(split.carry, 0);
         assert!(split.extra < steps && split.whole <= 10_000);

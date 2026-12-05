@@ -22,7 +22,7 @@ struct FlareReticle: View {
                     outline = Self.outline(at: point, radius: rx, up: top, down: bottom)
                 }
                 outline.closeSubpath()
-                context.stroke(outline, with: .color(.black.opacity(0.75)), lineWidth: 3)
+                context.stroke(outline, with: .color(StreetTheme.shadow.opacity(0.75)), lineWidth: 3)
                 context.stroke(outline, with: .color(StreetTheme.cyan), lineWidth: 1.3)
             }
             var cross = Path()
@@ -30,7 +30,7 @@ struct FlareReticle: View {
             cross.addLine(to: CGPoint(x: point.x + 4, y: point.y))
             cross.move(to: CGPoint(x: point.x, y: point.y - 4))
             cross.addLine(to: CGPoint(x: point.x, y: point.y + 4))
-            context.stroke(cross, with: .color(.white), lineWidth: 1)
+            context.stroke(cross, with: .color(StreetTheme.chalk), lineWidth: 1)
         }
         .accessibilityElement().accessibilityLabel("フレアの半径")
         .accessibilityValue(cone.map { "横 \($0.sideMm)、上 \($0.upMm)、下 \($0.downMm) mm" } ?? "壁を検出中")
@@ -63,7 +63,7 @@ struct FlareDiagram: View {
                     let outline = FlareReticle.outline(at: center, radius: radius * scale, up: up * scale, down: down * scale)
                     context.fill(outline, with: .color(StreetTheme.cyan.opacity(0.18)))
                     context.stroke(outline, with: .color(StreetTheme.cyan), lineWidth: 1.5)
-                    context.fill(Path(ellipseIn: CGRect(x: center.x - 2, y: center.y - 2, width: 4, height: 4)), with: .color(.white))
+                    context.fill(Path(ellipseIn: CGRect(x: center.x - 2, y: center.y - 2, width: 4, height: 4)), with: .color(StreetTheme.chalk))
                 }.frame(width: 68, height: 65).padding(4)
                 VStack(alignment: .leading, spacing: 5) {
                     Text("着弾点からの広がり").font(.subheadline.bold())
@@ -127,11 +127,24 @@ struct ShakeRing: View {
     }
 }
 
+extension View {
+    func releaseVirtualAim(whenGestureResets pressed: Bool, session: VirtualStreetSession,
+                           clock: Binding<StrokeEventClock>) -> some View {
+        onChange(of: pressed) { _, pressed in
+            if !pressed {
+                session.releaseAim()
+                clock.wrappedValue = StrokeEventClock()
+            }
+        }
+    }
+}
+
 struct StudioWall: View {
     let studio: SprayStudio
     let configure: () -> Void
     @State private var aim: CGPoint?
     @State private var eventClock = StrokeEventClock()
+    @GestureState private var gesturePressed = false
     @State private var accessibleSpray: Task<Void, Never>?
 
     var body: some View {
@@ -150,6 +163,7 @@ struct StudioWall: View {
                 if !studio.camera.isLive {
                     Color.clear.contentShape(Rectangle())
                         .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                            .updating($gesturePressed) { _, pressed, _ in pressed = true }
                             .onChanged { value in
                                 aim = value.location
                                 studio.virtual.aim(at: value.location, in: rect, time: eventClock.time(for: value.time))
@@ -158,6 +172,7 @@ struct StudioWall: View {
                                 studio.virtual.endAim(at: value.location, in: rect, time: eventClock.time(for: value.time))
                                 eventClock = StrokeEventClock()
                             })
+                        .releaseVirtualAim(whenGestureResets: gesturePressed, session: studio.virtual, clock: $eventClock)
                         .accessibilityElement().accessibilityLabel("仮想壁。指でなぞって描く")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction {
@@ -170,7 +185,7 @@ struct StudioWall: View {
                         }.accessibilityIdentifier("virtual.pointer")
                 }
                 FlareReticle(studio: studio, point: studio.camera.isLive ? center : (aim ?? center), wallSide: side)
-                ViewfinderCorners().stroke(.white.opacity(0.7)).padding(10).allowsHitTesting(false).accessibilityHidden(true)
+                ViewfinderCorners().stroke(StreetTheme.chalk.opacity(0.7)).padding(10).allowsHitTesting(false).accessibilityHidden(true)
                 VStack {
                     HStack {
                         WallModeButton(camera: studio.camera, prefix: "spray")

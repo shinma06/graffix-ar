@@ -6,11 +6,11 @@ struct SprayScreen: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var panel: Panel?
-    @State private var clearConfirmation = false
     @State private var title = ""
     @State private var saved: LocalWorkRecord?
     @State private var saving = false
     @State private var triggerRelease: Task<Void, Never>?
+    @GestureState private var triggerPressed = false
     private enum Panel: String, Identifiable { case can, controls, layers, save; var id: Self { self } }
     private struct Connection: Equatable { let active, live: Bool }
 
@@ -47,7 +47,9 @@ struct SprayScreen: View {
                             }.buttonStyle(.plain).accessibilityLabel("缶・仕上げ・インクを選択").accessibilityIdentifier("spray.capWheel")
                             Spacer()
                             StreetIcon(title: "レイヤー", symbol: "square.3.layers.3d", id: "spray.layers.list", tint: StreetTheme.violet) { panel = .layers }
-                            StreetIcon(title: "壁をクリア", symbol: "eraser", id: "spray.clear") { clearConfirmation = true }
+                            StreetIcon(title: "壁をクリア", symbol: "eraser", id: "spray.clear") {
+                                studio.requestClearConfirmation()
+                            }
                         }
                         CanCapWheel(studio: studio, detail: false)
                     }.padding(12).background(StreetTheme.inset)
@@ -80,7 +82,7 @@ struct SprayScreen: View {
             case .save: saveSheet
             }
         }
-        .confirmationDialog("壁の塗膜をクリアしますか？", isPresented: $clearConfirmation) {
+        .confirmationDialog("壁の塗膜をクリアしますか？", isPresented: $studio.clearConfirmation) {
             Button("クリア", role: .destructive) { Task { await studio.perform(.clear) } }
             Button("キャンセル", role: .cancel) {}
         }
@@ -112,7 +114,11 @@ struct SprayScreen: View {
             SprayCanGlyph().fill(StreetTheme.asphalt)
                 .frame(width: 32, height: 32)
                 .frame(minWidth: 66, minHeight: 46).background(StreetTheme.cyan, in: Capsule()).contentShape(Capsule())
-                .gesture(DragGesture(minimumDistance: 0).onChanged { _ in studio.press(true) }.onEnded { _ in studio.press(false) })
+                .gesture(DragGesture(minimumDistance: 0)
+                    .updating($triggerPressed) { _, pressed, _ in pressed = true }
+                    .onChanged { _ in studio.press(true) }
+                    .onEnded { _ in studio.press(false) })
+                .onChange(of: triggerPressed) { _, pressed in if !pressed { studio.press(false) } }
                 .accessibilityElement().accessibilityLabel("噴射").accessibilityAddTraits(.isButton)
                 .accessibilityAction {
                     triggerRelease?.cancel()

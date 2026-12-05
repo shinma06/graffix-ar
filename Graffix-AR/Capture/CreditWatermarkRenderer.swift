@@ -49,13 +49,13 @@ enum CreditWatermarkRenderer {
             return CTLineCreateTruncatedLine(text, maxWidth, .end, ellipsis) ?? text
         }
         let brand = line("Graffix AR", font: .emphasizedSystem, size: 22,
-                         color: CGColor(srgbRed: 0.32, green: 0.93, blue: 0.99, alpha: 1))
-        let details = line(metadata, font: .system, size: 26, color: CGColor(gray: 0.96, alpha: 1))
+                         color: StreetTheme.creditBrand)
+        let details = line(metadata, font: .system, size: 26, color: StreetTheme.creditText)
         let width = min(maxWidth, max(CTLineGetTypographicBounds(brand, nil, nil, nil),
                                        CTLineGetTypographicBounds(details, nil, nil, nil)))
         let rect = CGRect(x: margin, y: margin, width: ceil(width) + padding * 2, height: metadata.isEmpty ? 54 : 89)
         context.addPath(CGPath(roundedRect: rect, cornerWidth: 12, cornerHeight: 12, transform: nil))
-        context.setFillColor(CGColor(srgbRed: 0.063, green: 0.075, blue: 0.098, alpha: 0.94))
+        context.setFillColor(StreetTheme.creditBackground)
         context.fillPath()
         context.textPosition = CGPoint(x: rect.minX + padding, y: rect.minY + 18)
         CTLineDraw(brand, context)

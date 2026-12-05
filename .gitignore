@@ -9,6 +9,7 @@
 # ビルド結果
 DerivedData/
 Build/
+build/
 *.o
 *.out
 *.swp

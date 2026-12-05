@@ -20,7 +20,7 @@ struct SprayCanGlyph: Shape {
     }
 
     @MainActor static func tabIcon() -> UIImage? {
-        let renderer = ImageRenderer(content: SprayCanGlyph().fill(.black).frame(width: 28, height: 28))
+        let renderer = ImageRenderer(content: SprayCanGlyph().fill(StreetTheme.shadow).frame(width: 28, height: 28))
         renderer.scale = 3
         return renderer.uiImage?.withRenderingMode(.alwaysTemplate)
     }
@@ -40,7 +40,7 @@ struct CanSample: View {
             RoundedRectangle(cornerRadius: 3).fill(metal)
                 .overlay {
                     Rectangle().fill(color.gradient).frame(height: 16)
-                        .overlay { Image(systemName: "line.diagonal").font(.caption.bold()).foregroundStyle(.black.opacity(0.6)) }
+                        .overlay { Image(systemName: "line.diagonal").font(.caption.bold()).foregroundStyle(StreetTheme.shadow.opacity(0.6)) }
                 }.frame(width: 27, height: 32)
             Capsule().fill(StreetTheme.chrome).frame(width: 28, height: 2)
         }.rotationEffect(.degrees(8)).frame(width: 37, height: 53)
@@ -48,6 +48,6 @@ struct CanSample: View {
     }
 
     private var metal: LinearGradient {
-        LinearGradient(colors: [StreetTheme.slate, StreetTheme.chrome, .gray, StreetTheme.slate], startPoint: .leading, endPoint: .trailing)
+        LinearGradient(colors: [StreetTheme.slate, StreetTheme.chrome, StreetTheme.steel, StreetTheme.slate], startPoint: .leading, endPoint: .trailing)
     }
 }

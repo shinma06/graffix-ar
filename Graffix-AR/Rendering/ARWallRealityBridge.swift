@@ -175,7 +175,7 @@ final class ARWallRealityBridge {
                                                                 width: Int(view.widthPx), height: Int(view.heightPx),
                                                                 textureUsage: [.renderTarget, .shaderRead]))
             var material = UnlitMaterial(applyPostProcessToneMap: false)
-            material.color = .init(tint: .white, texture: .init(try TextureResource(from: texture)))
+            material.color = .init(tint: StreetTheme.wallMaterialTint, texture: .init(try TextureResource(from: texture)))
             material.blending = .transparent(opacity: 1.0)
             let entity = ModelEntity(mesh: .generatePlane(width: view.widthM, depth: view.heightM), materials: [material])
             let basis = view.frame, u = basis.axisU.simd, v = basis.axisV.simd, n = basis.normal.simd

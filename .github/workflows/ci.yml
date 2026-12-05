@@ -21,14 +21,14 @@ jobs:
       run:
         working-directory: core
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       - run: rustc --version && cargo --version
@@ -50,7 +50,7 @@ jobs:
     # Build, run both Simulator suites once and retain their result bundles.
     timeout-minutes: 100
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@v1
@@ -59,7 +59,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       - name: Toolchain versions
@@ -74,14 +74,24 @@ jobs:
         run: git diff --exit-code -- Graffix-AR/Generated
       - name: xcodebuild (generic iOS device)
         run: |
-          xcodebuild build \
+          xcodebuild build -configuration Debug \
             -project Graffix-AR.xcodeproj -scheme Graffix-AR \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData-device \
             CODE_SIGNING_ALLOWED=NO
+      - name: Verify Release binary & app bundle
+        run: |
+          python3 scripts/check-release-bundle.py --self-test
+          xcodebuild build -configuration Release \
+            -project Graffix-AR.xcodeproj -scheme Graffix-AR \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData-device \
+            CODE_SIGNING_ALLOWED=NO
+          python3 scripts/check-release-bundle.py \
+            build/DerivedData-device/Build/Products/Release-iphoneos/Graffix-AR.app
       - name: xcodebuild (generic iOS Simulator)
         run: |
-          xcodebuild build \
+          xcodebuild build -configuration Debug \
             -project Graffix-AR.xcodeproj -scheme Graffix-AR \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/DerivedData-sim \
@@ -115,8 +125,8 @@ jobs:
             -test-timeouts-enabled YES -default-test-execution-time-allowance 390 \
             -maximum-test-execution-time-allowance 480 -collect-test-diagnostics never \
             -parallel-testing-enabled NO -only-testing:Graffix-ARUITests CODE_SIGNING_ALLOWED=NO
-      - name: iPhone SE の Street・Spray と最大文字サイズの Map・Feed（iOS 27）
-        timeout-minutes: 30
+      - name: iPhone SE の単体・UI テスト全件（iOS 27）
+        timeout-minutes: 60
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
@@ -127,11 +137,16 @@ jobs:
           python3 scripts/ci-timeout.py 1200 xcodebuild test-without-building \
             -project Graffix-AR.xcodeproj -scheme Graffix-AR \
             -destination "platform=iOS Simulator,id=$compact" \
+            -derivedDataPath build/DerivedData-sim -resultBundlePath build/UnitTests-compact.xcresult \
+            -parallel-testing-enabled NO -collect-test-diagnostics never -only-testing:Graffix-ARTests
+          python3 scripts/ci-timeout.py 1920 xcodebuild test-without-building \
+            -project Graffix-AR.xcodeproj -scheme Graffix-AR \
+            -destination "platform=iOS Simulator,id=$compact" \
             -derivedDataPath build/DerivedData-sim -resultBundlePath build/UITests-compact.xcresult \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 390 \
+            -maximum-test-execution-time-allowance 480 \
             -parallel-testing-enabled NO -collect-test-diagnostics never \
-            -only-testing:Graffix-ARUITests/StreetJourneyUITests/testMapAndFeedControlsAtLargestDynamicType \
-            -only-testing:Graffix-ARUITests/StreetSprayUITests/testStreetLightingReplayReactionsAndOnSiteReward \
-            -only-testing:Graffix-ARUITests/StreetSprayUITests/testSprayOnSquareWallLayerEditsAndSavedGFXC
+            -only-testing:Graffix-ARUITests
       - name: 一時 Simulator を削除
         if: always() && steps.sim.outputs.udid != ''
         env:
