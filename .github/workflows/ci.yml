@@ -45,6 +45,8 @@ jobs:
     name: iOS app (Xcode)
     # Newest macOS image (macOS 27); it is the only one with the iOS 27 SDK.
     runs-on: xcode-27
+    env:
+      IOS_SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-0
     # Build, run both Simulator suites once and retain their result bundles.
     timeout-minutes: 100
     steps:
@@ -84,29 +86,11 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/DerivedData-sim \
             CODE_SIGNING_ALLOWED=NO
-      - name: Pick an iOS 27 iPhone simulator
+      - name: iOS 27.0 の iPhone 17 Pro を準備
         id: sim
         run: |
           xcrun simctl list runtimes
-          udid=$(xcrun simctl list devices available -j | python3 -c '
-          import json, re, sys
-          devices = json.load(sys.stdin)["devices"]
-          found = []
-          for runtime, entries in devices.items():
-              m = re.search(r"iOS-27-(\d+)", runtime)
-              if not m:
-                  continue
-              for d in entries:
-                  if d["name"].startswith("iPhone"):
-                      # Prefer a standard "iPhone NN Pro", then any iPhone; newest runtime first.
-                      standard = re.fullmatch(r"iPhone \d+ Pro", d["name"]) is not None
-                      found.append((standard, int(m.group(1)), d["name"], d["udid"]))
-          if not found:
-              sys.exit("no available iOS 27 iPhone simulator")
-          found.sort(reverse=True)
-          print(found[0][2], "/ iOS 27.%d" % found[0][1], file=sys.stderr)
-          print(found[0][3])
-          ')
+          udid=$(xcrun simctl create "Graffix Pro" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro "$IOS_SIM_RUNTIME")
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           python3 scripts/ci-timeout.py 600 xcrun simctl bootstatus "$udid" -b
       - name: Street・Spray・Map・Feed と描画・収集の単体テスト（iOS 27）
@@ -136,12 +120,8 @@ jobs:
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
-          runtime=$(xcrun simctl list devices -j | python3 -c '
-          import json, os, sys
-          print(next(runtime for runtime, devices in json.load(sys.stdin)["devices"].items()
-                     if any(device["udid"] == os.environ["UDID"] for device in devices)))
-          ')
-          compact=$(xcrun simctl create "Graffix Compact" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$runtime")
+          xcrun simctl shutdown "$UDID"
+          compact=$(xcrun simctl create "Graffix Compact" com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$IOS_SIM_RUNTIME")
           trap 'xcrun simctl delete "$compact"' EXIT
           python3 scripts/ci-timeout.py 480 xcrun simctl bootstatus "$compact" -b
           python3 scripts/ci-timeout.py 1200 xcodebuild test-without-building \
@@ -152,6 +132,11 @@ jobs:
             -only-testing:Graffix-ARUITests/StreetJourneyUITests/testMapAndFeedControlsAtLargestDynamicType \
             -only-testing:Graffix-ARUITests/StreetSprayUITests/testStreetLightingReplayReactionsAndOnSiteReward \
             -only-testing:Graffix-ARUITests/StreetSprayUITests/testSprayOnSquareWallLayerEditsAndSavedGFXC
+      - name: 一時 Simulator を削除
+        if: always() && steps.sim.outputs.udid != ''
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: xcrun simctl delete "$UDID"
       - name: UI test summary (runs, retries, durations)
         if: always() && steps.sim.outcome == 'success'
         run: python3 scripts/ci-uitest-results.py summary build/UITests*.xcresult
