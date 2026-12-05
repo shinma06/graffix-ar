@@ -74,14 +74,58 @@ jobs:
         run: git diff --exit-code -- Graffix-AR/Generated
       - name: xcodebuild (generic iOS device)
         run: |
-          xcodebuild build \
+          xcodebuild build -configuration Debug \
             -project Graffix-AR.xcodeproj -scheme Graffix-AR \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData-device \
             CODE_SIGNING_ALLOWED=NO
+      - name: Verify Release binary & app bundle
+        run: |
+          xcodebuild build -configuration Release \
+            -project Graffix-AR.xcodeproj -scheme Graffix-AR \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData-device \
+            CODE_SIGNING_ALLOWED=NO
+          python3 - <<'PY'
+          import plistlib
+          import subprocess
+          from pathlib import Path
+
+          app = Path("build/DerivedData-device/Build/Products/Release-iphoneos/Graffix-AR.app")
+          binary = app / "Graffix-AR"
+          # stdin から全バイトを読み、Mach-O のセクション外も検査する。
+          with binary.open("rb") as f:
+              strings = subprocess.check_output(["xcrun", "strings", "-a"], stdin=f).lower()
+          for name in ("ActivitySheet", "StreetAppStore"):
+              if name.lower().encode() not in strings:
+                  raise SystemExit(f"Release 実行ファイルに陽性対照 {name} がありません")
+          for name in (
+              "ShareReceipt", "share.received", "share.close", "openSimulation", "isSimulation",
+              "StreetSimulation", "UITestWorkFixtures", "GraffixStreetUITest", "GRAFFIX_SIMULATION",
+              "5E942233", "teleport", "GraffixUITestSeedWorks", "GRAFFIX_UITEST_WORKS", "UITestWorks",
+          ):
+              if name.lower().encode() in strings:
+                  raise SystemExit(f"Release 実行ファイルに Debug 専用の {name} が含まれます")
+          with (app / "Info.plist").open("rb") as f:
+              if plistlib.load(f).get("CFBundleIdentifier") != "app.graffix.ar":
+                  raise SystemExit("Release の CFBundleIdentifier が違います")
+          with (app / "PrivacyInfo.xcprivacy").open("rb") as f:
+              if plistlib.load(f).get("NSPrivacyTracking") is not False:
+                  raise SystemExit("NSPrivacyTracking に Boolean の false が必要です")
+          old_name = "shibuya"
+          needles = [old_name.encode(encoding) for encoding in ("ascii", "utf-16-le", "utf-16-be")]
+          for path in app.rglob("*"):
+              if old_name in path.name.lower():
+                  raise SystemExit(f"バンドル内のファイル名に旧名があります {path}")
+              if path.is_file():
+                  data = path.read_bytes().lower()
+                  if any(needle in data for needle in needles):
+                      raise SystemExit(f"バンドル内のファイル内容に旧名があります {path}")
+          print("Release の陽性対照、Debug 専用文字列、Bundle ID、PrivacyInfo、旧名の検査に合格")
+          PY
       - name: xcodebuild (generic iOS Simulator)
         run: |
-          xcodebuild build \
+          xcodebuild build -configuration Debug \
             -project Graffix-AR.xcodeproj -scheme Graffix-AR \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/DerivedData-sim \

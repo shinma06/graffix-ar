@@ -2,6 +2,7 @@
 import AVFoundation
 import CoreGraphics
 import ImageIO
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -238,6 +239,9 @@ struct StreetExperienceTests {
             session.aim(at: CGPoint(x: x, y: 80), in: rect, time: time)
             let delivered = session.inputs(through: time)
             #expect(delivered.count == 1 && delivered.first?.1.spraying == true)
+            for offset in stride(from: 16, to: gap, by: 16) {
+                #expect(session.inputs(through: time + .milliseconds(offset)).isEmpty)
+            }
             #expect(session.inputs(through: time + .milliseconds(gap - 1)).isEmpty)
         }
         let hold = start + .milliseconds(250)
@@ -246,6 +250,104 @@ struct StreetExperienceTests {
         #expect(session.inputs(through: hold + .milliseconds(16)).first?.1.spraying == true)
         session.releaseAim(time: hold + .milliseconds(32))
         #expect(session.inputs(through: hold + .milliseconds(32)).allSatisfy { !$0.1.spraying })
+    }
+
+    @Test func cancelledMovingDragHasNoSpraySamplesForTheNext600Frames() async throws {
+        let session = VirtualStreetSession(), rect = CGRect(x: 0, y: 0, width: 400, height: 400)
+        var resetObserved = false
+        let clock = Binding(get: { StrokeEventClock() }, set: { _ in resetObserved = true })
+        func pointer(pressed: Bool) -> some View {
+            Color.clear.releaseVirtualAim(whenGestureResets: pressed, session: session, clock: clock)
+        }
+        let host = UIHostingController(rootView: pointer(pressed: true))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let start = ContinuousClock.now - .milliseconds(16)
+        for (ms, x) in [(0, 100), (16, 140)] {
+            let time = start + .milliseconds(ms)
+            session.aim(at: CGPoint(x: x, y: 200), in: rect, time: time)
+            #expect(session.inputs(through: time).contains { $0.1.spraying })
+        }
+        // onEnded を発行せず、壁と同じ SwiftUI の onChange に自動リセットの値を渡す。
+        host.rootView = pointer(pressed: false)
+        try await until { resetObserved }
+        let cancelled = ContinuousClock.now
+        var spraying = 0
+        for frame in 1...600 {
+            let samples = session.inputs(through: cancelled + .nanoseconds(frame * 16_666_667))
+            spraying += samples.count { $0.1.spraying }
+        }
+        #expect(spraying == 0)
+    }
+
+    @Test func stationarySprayStartsAt150msAndMovingAgainRestartsTheWait() {
+        let session = VirtualStreetSession(), rect = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let start = ContinuousClock.now
+        session.aim(at: .init(x: 100, y: 200), in: rect, time: start)
+        _ = session.inputs(through: start)
+        for (ms, x) in [(16, 120), (192, 140)] {
+            let moved = start + .milliseconds(ms)
+            session.aim(at: .init(x: x, y: 200), in: rect, time: moved)
+            #expect(session.inputs(through: moved).count == 1)
+            for offset in [32, 64, 96, 128, 149] {
+                #expect(session.inputs(through: moved + .milliseconds(offset)).isEmpty)
+            }
+            for offset in [150, 166] {
+                let samples = session.inputs(through: moved + .milliseconds(offset))
+                #expect(samples.count == 1 && samples.first?.1.spraying == true)
+            }
+        }
+        let lifted = start + .milliseconds(370)
+        session.endAim(at: .init(x: 140, y: 200), in: rect, time: lifted)
+        #expect(session.inputs(through: lifted).last?.1.spraying == false)
+        for frame in 1...20 {
+            #expect(!session.inputs(through: lifted + .milliseconds(frame * 16)).contains { $0.1.spraying })
+        }
+    }
+
+    @Test func stalledFrameBeforeQueuedDetourPreservesDabsAndDeposition() async throws {
+        let rect = CGRect(x: 0, y: 0, width: 400, height: 400)
+        func stroke(stalled: Bool) async throws -> [MarkF] {
+            let session = VirtualStreetSession(), wall = VirtualWall()
+            let engine = await wall.engine
+            engine.shakeWithImpulse(impulseBps: 10_000)
+            let start = ContinuousClock.now
+            var previous = start
+            func deliver(at ms: Int) async throws {
+                for (time, input) in session.inputs(through: start + .milliseconds(ms)) {
+                    let end = max(time, previous)
+                    _ = try await wall.tick(input, dt: Float((end - previous).secondsValue),
+                                            previousRevision: nil, previousView: nil)
+                    previous = end
+                }
+            }
+            for (ms, x) in [(0, 100), (16, 150)] {
+                session.aim(at: .init(x: x, y: 200), in: rect, time: start + .milliseconds(ms))
+                try await deliver(at: ms)
+            }
+            if stalled { try await deliver(at: 216) }
+            for (ms, x, y) in [(56, 150, 140), (96, 180, 100), (136, 220, 100), (176, 250, 140), (216, 250, 200)] {
+                session.aim(at: .init(x: x, y: y), in: rect, time: start + .milliseconds(ms))
+                if !stalled { try await deliver(at: ms) }
+            }
+            session.releaseAim(time: start + .milliseconds(216))
+            try await deliver(at: 232)
+            return engine.canvasSnapshot().strokes.flatMap(\.marks).filter { $0.kind == .dab }
+        }
+        let reference = try await stroke(stalled: false)
+        let delayed = try await stroke(stalled: true)
+        func beforeStall(_ marks: [MarkF]) -> Int {
+            marks.filter { abs($0.uM + 0.25) < 0.002 && abs($0.vM) < 0.002 }.reduce(0) { $0 + Int($1.flowBps) }
+        }
+        let baseline = beforeStall(reference)
+        #expect(baseline > 0)
+        #expect(beforeStall(delayed) == baseline)
+        #expect(reference.count { $0.vM > 0.3 } > 10)
+        #expect(delayed == reference)
     }
 
     @Test func restingAfterMovementBuildsPaintAndDripsAcrossSuccessiveFrames() async throws {
@@ -408,6 +510,20 @@ struct StreetExperienceTests {
         #expect(arResets == 1 && shared.isRunning && shared.source == .virtual)
         shared.deactivate(for: .virtual)
         #expect(!shared.isRunning)
+    }
+
+    @Test func manualStreetSelectionDiscardsPendingReplayAndDrop() {
+        var selection = StreetSelection()
+        let target = StreetTarget(workId: "berlin-piece", openDropSheet: true, startReplay: true)
+        selection.select(target)
+        #expect(selection.takeTarget(for: "tokyo-piece") == nil)
+        selection.select("london-piece")
+        #expect(selection.workId == "london-piece" && selection.pendingTarget == nil)
+        selection.select(target.workId)
+        #expect(selection.takeTarget(for: target.workId) == nil)
+        selection.select(target)
+        #expect(selection.takeTarget(for: target.workId) == target)
+        #expect(selection.takeTarget(for: target.workId) == nil)
     }
 
     @Test func streetTargetFindsDropBeyondFirstFeedPage() async throws {

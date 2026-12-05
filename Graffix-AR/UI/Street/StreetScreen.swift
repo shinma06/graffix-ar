@@ -1,5 +1,26 @@
 import SwiftUI
 
+struct StreetSelection {
+    private(set) var workId: WorkId?
+    var pendingTarget: StreetTarget?
+
+    mutating func select(_ id: WorkId) {
+        workId = id
+        pendingTarget = nil
+    }
+
+    mutating func select(_ target: StreetTarget) {
+        workId = target.workId
+        pendingTarget = target
+    }
+
+    mutating func takeTarget(for loaded: WorkId?) -> StreetTarget? {
+        guard let target = pendingTarget, target.workId == loaded else { return nil }
+        pendingTarget = nil
+        return target
+    }
+}
+
 struct StreetScreen: View {
     let store: StreetAppStore
     @Bindable var navigation: StreetNavigation
@@ -8,8 +29,7 @@ struct StreetScreen: View {
     @Environment(\.scenePhase) private var phase
     @State private var gallery = StreetGallery()
     @State private var shutter = StreetShutter()
-    @State private var selection: WorkId?
-    @State private var pendingTarget: StreetTarget?
+    @State private var selection = StreetSelection()
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var sheet: Panel?
     @State private var alignment = StreetAlignment()
@@ -19,7 +39,7 @@ struct StreetScreen: View {
 
     private var item: FeedItemF? {
         let feed = store.globalFeed
-        return feed.first { $0.workId == selection } ?? feed.first { $0.workId == CatalogWall.featuredWork } ?? feed.first
+        return feed.first { $0.workId == selection.workId } ?? feed.first { $0.workId == CatalogWall.featuredWork } ?? feed.first
     }
 
     var body: some View {
@@ -67,9 +87,9 @@ struct StreetScreen: View {
             do {
                 _ = try await store.resolveFeedItem(target.workId)
                 try Task.checkCancellation()
+                guard navigation.streetTarget == target else { return }
                 sheet = nil
-                pendingTarget = target
-                selection = target.workId
+                selection.select(target)
                 alignment = store.alignment(for: target.workId)
                 presentTarget()
             } catch where !Task.isCancelled { message = error.streetMessage }
@@ -77,7 +97,7 @@ struct StreetScreen: View {
             if navigation.streetTarget == target { navigation.streetTarget = nil }
         }
         .onChange(of: gallery.exhibit?.item.workId) { presentTarget() }
-        .onDisappear { pendingTarget = nil; shutter.cancel(); gallery.closeReplay() }
+        .onDisappear { selection.pendingTarget = nil; shutter.cancel(); gallery.closeReplay() }
         .onChange(of: item?.workId, initial: true) { _, id in
             shutter.cancel()
             alignment = id.map(store.alignment(for:)) ?? StreetAlignment()
@@ -98,8 +118,7 @@ struct StreetScreen: View {
     }
 
     private func presentTarget() {
-        guard let target = pendingTarget, gallery.exhibit?.item.workId == target.workId else { return }
-        pendingTarget = nil
+        guard let target = selection.takeTarget(for: gallery.exhibit?.item.workId) else { return }
         if target.openDropSheet, gallery.exhibit?.drop != nil { sheet = .drop }
         if target.startReplay {
             do { try gallery.startReplay() } catch { message = error.streetMessage }
@@ -314,7 +333,8 @@ struct StreetScreen: View {
             NavigationStack {
                 List(store.globalFeed, id: \.workId) { candidate in
                     Button {
-                        selection = candidate.workId
+                        navigation.streetTarget = nil
+                        selection.select(candidate.workId)
                         sheet = nil
                     } label: {
                         HStack {

@@ -127,11 +127,24 @@ struct ShakeRing: View {
     }
 }
 
+extension View {
+    func releaseVirtualAim(whenGestureResets pressed: Bool, session: VirtualStreetSession,
+                           clock: Binding<StrokeEventClock>) -> some View {
+        onChange(of: pressed) { _, pressed in
+            if !pressed {
+                session.releaseAim()
+                clock.wrappedValue = StrokeEventClock()
+            }
+        }
+    }
+}
+
 struct StudioWall: View {
     let studio: SprayStudio
     let configure: () -> Void
     @State private var aim: CGPoint?
     @State private var eventClock = StrokeEventClock()
+    @GestureState private var gesturePressed = false
     @State private var accessibleSpray: Task<Void, Never>?
 
     var body: some View {
@@ -150,6 +163,7 @@ struct StudioWall: View {
                 if !studio.camera.isLive {
                     Color.clear.contentShape(Rectangle())
                         .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                            .updating($gesturePressed) { _, pressed, _ in pressed = true }
                             .onChanged { value in
                                 aim = value.location
                                 studio.virtual.aim(at: value.location, in: rect, time: eventClock.time(for: value.time))
@@ -158,6 +172,7 @@ struct StudioWall: View {
                                 studio.virtual.endAim(at: value.location, in: rect, time: eventClock.time(for: value.time))
                                 eventClock = StrokeEventClock()
                             })
+                        .releaseVirtualAim(whenGestureResets: gesturePressed, session: studio.virtual, clock: $eventClock)
                         .accessibilityElement().accessibilityLabel("仮想壁。指でなぞって描く")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction {

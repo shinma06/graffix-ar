@@ -5,6 +5,28 @@ import Testing
 import UIKit
 @testable import Graffix_AR
 
+private final class FailingStreetStore: StreetStore {
+    enum Fault: Equatable { case write, readFrom(revision: UInt64) }
+    let disk: LocalStreetStore
+    let fault = Mutex<Fault?>(nil)
+
+    init(name: UUID) {
+        disk = LocalStreetStore(directory: URL.applicationSupportDirectory.appending(path: "StreetSimulation")
+            .appending(path: name.uuidString))
+    }
+
+    func read() throws -> StreetStoreSnapshotF {
+        let snapshot = try disk.read()
+        if case let .readFrom(revision) = fault.withLock({ $0 }), snapshot.revision >= revision { throw CoreError.Conflict }
+        return snapshot
+    }
+
+    func compareExchange(expectedRevision: UInt64, data: Data) throws -> Bool {
+        if fault.withLock({ $0 == .write }) { throw CoreError.Conflict }
+        return try disk.compareExchange(expectedRevision: expectedRevision, data: data)
+    }
+}
+
 @Suite(.serialized) @MainActor
 struct MapFeedViewTests {
     private func withStore(links: [CatalogLinkF] = [], nowMs: (@Sendable () -> UInt64)? = nil,
@@ -204,16 +226,113 @@ struct MapFeedViewTests {
         }
     }
 
-    @Test func interruptedLocalDeletionResumesBeforeDisplayingTheCatalog() async throws {
+    enum InterruptedAfter: CaseIterable { case marker, unpublish, files, unregister }
+
+    @Test(arguments: InterruptedAfter.allCases)
+    func interruptedLocalDeletionResumesBeforeDisplayingTheCatalog(_ point: InterruptedAfter) async throws {
         try await withStore { store, repository, name in
             let draft = try store.saveDraft(bytes: repository.showcaseCanvas(workId: "tokyo-piece"), title: "中断")
             try await store.publish(draft, at: "tokyo-wall")
-            try store.works.beginDeletion(draft)
-            try await store.unpublish(draft.id)
-            try store.works.delete(draft)
+            let key = "street.alignment." + draft.id
+            let defaults = try #require(UserDefaults(suiteName: "Graffix.StreetSimulation." + name.uuidString))
+            store.confirm(StreetAlignment(horizontal: 0.2, vertical: -0.1, degrees: 30), for: draft.id)
+            #expect(defaults.array(forKey: key) != nil)
+            @MainActor func interrupt() async throws {
+                try store.works.beginDeletion(draft)
+                if point == .marker { return }
+                try await store.unpublish(draft.id)
+                if point == .unpublish { return }
+                try store.works.deleteFiles(for: draft.id)
+                if point == .files { return }
+                try repository.deleteDraft(workId: draft.id)
+            }
+            try await interrupt()
+            #expect(store.works.pendingDeletions == [draft.id])
             let reopened = try await StreetAppStore.openSimulation(name: name)
             #expect(reopened.works.pendingDeletions.isEmpty && reopened.works.works.isEmpty)
+            #expect(defaults.object(forKey: key) == nil)
+            let dir = URL.applicationSupportDirectory.appending(path: "StreetSimulation")
+                .appending(path: name.uuidString).appending(path: "works")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
             #expect(reopened.mapSpots(.mine).isEmpty)
+            #expect(!reopened.globalFeed.contains { $0.workId == draft.id })
+            #expect(throws: CoreError.InvalidInput) { try repository.publish(workId: draft.id, spotId: nil) }
+        }
+    }
+
+    @Test func failedDeletionKeepsMarkerExplainsRetryAndOpensTheRestOfTheCatalog() async throws {
+        try await withStore { store, repository, name in
+            let draft = try store.saveDraft(bytes: repository.showcaseCanvas(workId: "tokyo-piece"), title: "後で削除")
+            try await store.publish(draft, at: "tokyo-wall")
+            let storage = FailingStreetStore(name: name)
+            let writer = try await StreetAppStore.openSimulation(name: name, storage: storage)
+            storage.fault.withLock { $0 = .write }
+            do {
+                try await writer.deleteWork(id: draft.id)
+                Issue.record("書込失敗で削除が完了扱いになりました")
+            } catch {
+                #expect(error.streetMessage == "削除を完了できませんでした。次回の起動時に再開します")
+            }
+            let retry = try await StreetAppStore.openSimulation(name: name, storage: storage)
+            #expect(retry.works.pendingDeletions == [draft.id])
+            #expect(retry.globalFeed.contains { $0.workId == "tokyo-piece" })
+            #expect(retry.spots.contains { $0.id == "tokyo-wall" })
+            storage.fault.withLock { $0 = nil }
+            let recovered = try await StreetAppStore.openSimulation(name: name, storage: storage)
+            #expect(recovered.works.pendingDeletions.isEmpty && recovered.works.works.isEmpty)
+            #expect(!recovered.globalFeed.contains { $0.workId == draft.id })
+        }
+    }
+
+    @Test func failedFeedRefreshAfterUnregisteringCannotLeaveADeletedProfileRow() async throws {
+        try await withStore { store, repository, name in
+            let bytes = try repository.showcaseCanvas(workId: "tokyo-piece")
+            let draft = try store.saveDraft(bytes: bytes, title: "登録済みの原稿")
+            try repository.registerDraft(workId: draft.id, bytes: bytes)
+            let storage = FailingStreetStore(name: name)
+            let writer = try await StreetAppStore.openSimulation(name: name, storage: storage)
+            let afterDeletion = try storage.read().revision + 1
+            storage.fault.withLock { $0 = .readFrom(revision: afterDeletion) }
+            await #expect(throws: CoreError.Conflict) { try await writer.deleteWork(id: draft.id) }
+            #expect(try storage.disk.read().revision == afterDeletion)
+            #expect(writer.works.works.isEmpty && writer.works.pendingDeletions.isEmpty)
+            #expect(throws: CoreError.InvalidInput) { try repository.publish(workId: draft.id, spotId: nil) }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func corruptDeletionMarkerRecoversWorkIDFromOriginalFilename(legacy: Bool) async throws {
+        try await withStore { store, repository, name in
+            let dir = URL.applicationSupportDirectory.appending(path: "StreetSimulation")
+                .appending(path: name.uuidString).appending(path: "works")
+            let bytes = try repository.showcaseCanvas(workId: "tokyo-piece")
+            let keep = try store.saveDraft(bytes: bytes, title: "保持")
+            let stem = legacy ? "installed.drawing" : UUID().uuidString.lowercased()
+            let original = dir.appendingPathComponent(stem)
+            let meta = LocalWorkRecord(id: stem, title: "削除", createdAt: 1, canonical: !legacy)
+            try JSONEncoder().encode(meta).write(to: original.appendingPathExtension("json"))
+            try bytes.write(to: original.appendingPathExtension("gfxc"))
+            store.works.reload()
+            let draft = try #require(store.works.works.first { $0.id != keep.id })
+            if legacy { #expect(draft.id != stem) }
+            try repository.registerDraft(workId: draft.id, bytes: bytes)
+            try repository.publish(workId: draft.id, spotId: "tokyo-wall")
+            let imports = dir.appending(path: "imports")
+            if legacy {
+                try FileManager.default.createDirectory(at: imports, withIntermediateDirectories: true)
+                for ext in ["gfxc", "json"] {
+                    try Data([1]).write(to: imports.appendingPathComponent(draft.id).appendingPathExtension(ext))
+                }
+            }
+            try store.works.beginDeletion(draft)
+            try Data([0xFF]).write(to: original.appendingPathExtension("deleting"))
+            let reopened = try await StreetAppStore.openSimulation(name: name)
+            #expect(reopened.works.pendingDeletions.isEmpty && reopened.works.works.map(\.id) == [keep.id])
+            #expect(try reopened.works.canvas(for: keep).bytes == bytes)
+            for ext in ["deleting", "json", "gfxc"] {
+                #expect(!FileManager.default.fileExists(atPath: original.appendingPathExtension(ext).path))
+            }
+            if legacy { #expect(try FileManager.default.contentsOfDirectory(atPath: imports.path).isEmpty) }
             #expect(!reopened.globalFeed.contains { $0.workId == draft.id })
             #expect(throws: CoreError.InvalidInput) { try repository.publish(workId: draft.id, spotId: nil) }
         }
