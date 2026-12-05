@@ -81,7 +81,7 @@ final class StreetJourneyUITests: XCTestCase {
         capture("04-spray-layers")
     }
 
-    func testFeedReactionsFollowingProfileAndBerlinMovie() {
+    func testFeedReactionsFollowingProfileAndBerlinMovie() throws {
         launch()
         app.tapButton("tab.feed")
         let hero = app.buttons["feed.drop"].firstMatch
@@ -156,11 +156,10 @@ final class StreetJourneyUITests: XCTestCase {
         segment("workDetail.timelapse.speed", "×4")
         app.tapButton("workDetail.timelapse.export")
         let receipt = app.staticTexts["share.received"]
-        let progress = app.progressIndicators["workDetail.timelapse.progress"]
         var lastValue = "", lastAdvance = ContinuousClock.now
         while !receipt.exists {
-            let current = progress.exists ? progress.value as? String : nil
-            if let current, current != lastValue {
+            // 共有画面への切替時に進捗表示が消えるため、取得済みの画面階層から値を読む。
+            if let current = exportProgress(in: try app.snapshot()), current != lastValue {
                 lastValue = current
                 lastAdvance = .now
             }
@@ -173,6 +172,14 @@ final class StreetJourneyUITests: XCTestCase {
         XCTAssertTrue(receipt.label.hasSuffix(".mp4"))
         app.tapButton("share.close")
         XCTAssertTrue(receipt.waitForNonExistence(timeout: 5))
+    }
+
+    private func exportProgress(in snapshot: any XCUIElementSnapshot) -> String? {
+        if snapshot.identifier == "workDetail.timelapse.progress" { return snapshot.value as? String }
+        for child in snapshot.children {
+            if let value = exportProgress(in: child) { return value }
+        }
+        return nil
     }
 
     func testDeletePublishedWorkFromStudioRemovesItAcrossTabsAndRelaunch() {
