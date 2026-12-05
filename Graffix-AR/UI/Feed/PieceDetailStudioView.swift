@@ -19,7 +19,12 @@ final class PieceStudio {
     }
     var scene = SceneConfigF(lighting: .day, material: .concrete, wallColor: nil)
     var distance = sceneViewingRange().defaultDistanceM
-    var speed: Double = 2
+    private(set) var exportPlan: TimelapseExportPlanF
+    var speed: Double = 2 {
+        didSet {
+            if speed != oldValue { exportPlan = work.timelapseExportPlan(request: defaultTimelapseExportRequest(speed: Float(speed))) }
+        }
+    }
     var includeCredit = true
     private(set) var playing = false
     private(set) var position: Double
@@ -34,21 +39,19 @@ final class PieceStudio {
         self.info = info
         renderer = StudioRenderer(work: work)
         position = Double(info.timelapseDurationMs)
+        exportPlan = work.timelapseExportPlan(request: defaultTimelapseExportRequest(speed: 2))
     }
 
     static func load(_ id: WorkId, from store: StreetAppStore) async throws -> PieceStudio {
         if let draft = store.works.works.first(where: { $0.id == id }) {
-            let stored = try store.works.canvas(for: draft)
-            let work = try await decode(stored.bytes)
-            var info = work.info()
+            let stored = try await store.works.decodedCanvas(for: draft)
+            var info = stored.work.info()
             info.hasRecordedTiming = stored.recorded
-            return PieceStudio(work: work, info: info)
+            return PieceStudio(work: stored.work, info: info)
         }
         let work = try await store.savedWork(id: id)
         return PieceStudio(work: work, info: work.info())
     }
-
-    @concurrent private static func decode(_ bytes: Data) async throws -> SavedWork { try SavedWork(bytes: bytes) }
 
     var preview: Preview {
         switch mode {
@@ -99,10 +102,6 @@ final class PieceStudio {
             playing = false
             renderError = "作品のプレビューを描画できませんでした。"
         } catch {}
-    }
-
-    var exportPlan: TimelapseExportPlanF {
-        work.timelapseExportPlan(request: defaultTimelapseExportRequest(speed: Float(speed)))
     }
 
     func export() {

@@ -3,22 +3,21 @@ import SwiftUI
 public struct FeedProfileScreen: View {
     let store: StreetAppStore
     let onOpenWorkInStreet: (FeedItemF) -> Void
-    let onEquipAndSpray: (RewardF) -> Void
+    let onEquipAndSpray: (RewardF) async throws -> Void
 
     private enum Section: String, CaseIterable { case feed = "Feed", profile = "Profile", locker = "Locker" }
     @State private var section = Section.feed
-    @State private var editions: [ShowcaseEdition] = []
-    @State private var catalogError: String?
-    @State private var reload = 0
+    @State private var catalog = FeedCatalog()
 
     public init(store: StreetAppStore, onOpenWorkInStreet: @escaping (FeedItemF) -> Void,
-                onEquipAndSpray: @escaping (RewardF) -> Void) {
+                onEquipAndSpray: @escaping (RewardF) async throws -> Void) {
         self.store = store
         self.onOpenWorkInStreet = onOpenWorkInStreet
         self.onEquipAndSpray = onEquipAndSpray
     }
 
     public var body: some View {
+        let editions = catalog.editions
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("表示するコーナー", selection: $section) {
@@ -29,15 +28,17 @@ public struct FeedProfileScreen: View {
                 .accessibilityIdentifier("feed.section")
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        if let catalogError {
-                            Label(catalogError, systemImage: "exclamationmark.triangle")
-                            Button("カタログを再読込") { reload += 1 }
+                        if let error = catalog.error {
+                            Label(error, systemImage: "exclamationmark.triangle")
+                            CatalogAction { await refresh() } label: { Text("カタログを再読込") }
                                 .accessibilityIdentifier("feed.retry")
                         }
                         switch section {
                         case .feed:
-                            CultureFeedView(store: store, editions: editions, onOpenWorkInStreet: onOpenWorkInStreet,
-                                            refresh: refresh)
+                            if catalog.isReady {
+                                CultureFeedView(store: store, editions: editions, onOpenWorkInStreet: onOpenWorkInStreet,
+                                                refresh: refresh)
+                            } else if catalog.error == nil { ProgressView("フィードを読み込み中") }
                         case .profile:
                             CreatorProfileView(store: store, creatorID: StreetAppStore.localCreatorID,
                                                editions: editions, onLocker: { section = .locker })
@@ -68,34 +69,36 @@ public struct FeedProfileScreen: View {
             .navigationDestination(for: StudioPiece.self) { piece in
                 PieceDetailStudioView(store: store, piece: piece)
             }
-            .task(id: EditionRequest(spots: store.spots.filter { $0.dropId != nil }, reload: reload)) {
-                do {
-                    let result = try await ShowcaseEdition.load(from: store)
-                    try Task.checkCancellation()
-                    editions = result
-                    catalogError = nil
-                } catch where !Task.isCancelled {
-                    catalogError = "WALL DROP を読み込めませんでした。"
-                } catch {}
-            }
+            .task { if !catalog.isReady { await refresh() } }
         }
         .foregroundStyle(Color.catalogSilver)
         .tint(Color.catalogCyan)
         .preferredColorScheme(.dark)
     }
 
-    private struct EditionRequest: Equatable {
-        let spots: [SpotF]
-        let reload: Int
-    }
+    private func refresh() async { await catalog.refresh(from: store) }
+}
 
-    private func refresh() async {
+@MainActor @Observable
+final class FeedCatalog {
+    private(set) var editions: [ShowcaseEdition] = []
+    private(set) var isReady = false
+    private(set) var error: String?
+    private var request = UUID()
+
+    func refresh(from store: StreetAppStore) async {
+        let id = UUID()
+        request = id
         do {
             try await store.refresh()
-            reload += 1
-        } catch {
-            catalogError = "カタログを更新できませんでした。"
-        }
+            let result = try await ShowcaseEdition.load(from: store)
+            try Task.checkCancellation()
+            guard id == request else { return }
+            editions = result
+            isReady = true
+            error = nil
+        } catch where id == request && !Task.isCancelled { self.error = "カタログを更新できませんでした。" }
+        catch {}
     }
 }
 
@@ -117,7 +120,7 @@ struct ShowcaseEdition: Identifiable {
     var city: String { RadarCity.city(for: spot)?.label ?? spot.title }
 
     @MainActor func currentItem(in store: StreetAppStore) -> FeedItemF {
-        store.globalFeed.first { $0.workId == item.workId } ?? item
+        store.globalFeed.first { $0.workId == item.workId } ?? store.followingFeed.first { $0.workId == item.workId } ?? item
     }
 
     @MainActor static func load(from store: StreetAppStore) async throws -> [Self] {
@@ -201,28 +204,37 @@ struct CatalogSegments: ViewModifier {
     }
 }
 
+@MainActor @Observable final class CatalogActionFeedback {
+    var failure: String?
+
+    func perform(_ action: @MainActor () async throws -> Void) async {
+        do { try await action() }
+        catch where !Task.isCancelled {
+            failure = (error as? CoreError) == .CapacityReached ? "容量の上限に達しました。" : error.localizedDescription
+        } catch {}
+    }
+}
+
 /// 一回の操作だけを受け付け、退出後の応答を次の画面に持ち越さない。
 struct CatalogAction<Content: View>: View {
     let action: @MainActor () async throws -> Void
     @ViewBuilder let label: () -> Content
     @State private var task: Task<Void, Never>?
-    @State private var failure: String?
+    @State private var feedback = CatalogActionFeedback()
 
     var body: some View {
         Button {
             guard task == nil else { return }
             task = Task {
                 defer { task = nil }
-                do { try await action() }
-                catch where !Task.isCancelled { failure = error.localizedDescription }
-                catch {}
+                await feedback.perform(action)
             }
         } label: { label() }
         .disabled(task != nil)
         .onDisappear { task?.cancel() }
         .alert("操作を完了できませんでした", isPresented: Binding(
-            get: { failure != nil }, set: { if !$0 { failure = nil } }
-        )) { Button("閉じる", role: .cancel) {} } message: { Text(failure ?? "") }
+            get: { feedback.failure != nil }, set: { if !$0 { feedback.failure = nil } }
+        )) { Button("閉じる", role: .cancel) {} } message: { Text(feedback.failure ?? "") }
     }
 }
 

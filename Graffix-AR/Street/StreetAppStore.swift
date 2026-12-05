@@ -36,6 +36,9 @@ struct StreetSpotDetail {
 private struct StreetFeed: Sendable {
     var items: [FeedItemF] = []
     var next: WorkId?
+    var followingTail: [FeedItemF] = []
+    var tailCreators: Set<CreatorId>?
+    var contentRevision: UInt64 = 0
     var revision: UInt64 = 0
 }
 
@@ -43,6 +46,32 @@ private struct PieceReference: Sendable {
     let id: WorkId
     let spot: SpotF?
     let dropId: DropId?
+}
+
+private actor StreetThumbnails {
+    private let images = NSCache<NSString, UIImage>()
+    private var pending: [WorkId: Task<UIImage, any Error>] = [:]
+
+    init() {
+        images.countLimit = 48
+        images.totalCostLimit = 24 * 1024 * 1024
+    }
+
+    func image(for id: WorkId, load: @escaping @Sendable () async throws -> SavedWork) async throws -> UIImage {
+        if let cached = images.object(forKey: id as NSString) { return cached }
+        if let task = pending[id] { return try await task.value }
+        let task = Task {
+            let work = try await load()
+            let raster = try work.renderScene(scene: .init(lighting: .dusk, material: .concrete, wallColor: nil),
+                                              framing: .fitWork, width: 480, height: 270)
+            guard let image = UIImage(raster: raster) else { throw CoreError.InvalidInput }
+            images.setObject(image, forKey: id as NSString, cost: raster.rgba.count)
+            return image
+        }
+        pending[id] = task
+        defer { pending[id] = nil }
+        return try await task.value
+    }
 }
 
 private actor StreetCatalog {
@@ -127,6 +156,25 @@ private actor StreetCatalog {
         let page = try repository.feedForCollector(after: cursor, limit: 100, collectorId: collector)
         if cursor == nil { feed.items = page.items } else { feed.items += page.items }
         feed.next = page.next
+        feed.followingTail = []
+        feed.tailCreators = nil
+        feed.contentRevision += 1
+        feed.revision += 1
+        return feed
+    }
+
+    func following(_ creators: Set<CreatorId>) throws -> StreetFeed {
+        guard feed.tailCreators != creators else { return feed }
+        var matches: [FeedItemF] = []
+        var cursor = feed.next
+        while let after = cursor, !creators.isEmpty {
+            try Task.checkCancellation()
+            let page = try repository.feedForCollector(after: after, limit: 100, collectorId: collector)
+            matches += page.items.filter { creators.contains($0.creatorId) }
+            cursor = page.next
+        }
+        feed.followingTail = matches
+        feed.tailCreators = creators
         feed.revision += 1
         return feed
     }
@@ -134,14 +182,18 @@ private actor StreetCatalog {
     func react(_ id: WorkId, kind: ReactionKind) throws -> (ReactionF, StreetFeed) {
         let result = try repository.react(workId: id, collectorId: collector, kind: kind)
         freshness[id] = nil
-        if let index = feed.items.firstIndex(where: { $0.workId == id }) {
-            let summary = try repository.reactionSummary(workId: id, collectorId: collector)
-            feed.items[index].heartCount = summary.heartCount
-            feed.items[index].fireCount = summary.fireCount
-            feed.items[index].reactedHeart = summary.reactedHeart
-            feed.items[index].reactedFire = summary.reactedFire
-            feed.revision += 1
+        let summary = try repository.reactionSummary(workId: id, collectorId: collector)
+        func update(_ items: inout [FeedItemF]) {
+            guard let index = items.firstIndex(where: { $0.workId == id }) else { return }
+            items[index].heartCount = summary.heartCount
+            items[index].fireCount = summary.fireCount
+            items[index].reactedHeart = summary.reactedHeart
+            items[index].reactedFire = summary.reactedFire
         }
+        update(&feed.items)
+        update(&feed.followingTail)
+        feed.contentRevision += 1
+        feed.revision += 1
         return (result, feed)
     }
 
@@ -183,7 +235,10 @@ public final class StreetAppStore {
     @ObservationIgnored private var mapTask: Task<Void, Never>?
     @ObservationIgnored private var selection = UUID()
     @ObservationIgnored private var subscription = UUID()
-    var followingFeed: [FeedItemF] { globalFeed.filter { followed.contains($0.creatorId) } }
+    var followingFeed: [FeedItemF] { (feed.items + feed.followingTail).filter { followed.contains($0.creatorId) } }
+    var followingIsComplete: Bool { nextPage == nil || followed.isEmpty || feed.tailCreators == followed }
+    var feedContentRevision: UInt64 { feed.contentRevision }
+    private let thumbnails = StreetThumbnails()
 
     private init(repository: StreetRepository, works: LocalWorkStore, location: LocationDropAdapter,
                  preferences: UserDefaults, nowMs: @escaping @Sendable () -> UInt64) {
@@ -287,6 +342,10 @@ public final class StreetAppStore {
             try Task.checkCancellation()
             try await loadMoreFeed()
         }
+    }
+
+    func loadFollowingFeed() async throws {
+        publishFeed(try await catalog.following(followed))
     }
 
     private func publishFeed(_ update: StreetFeed) {
@@ -394,8 +453,13 @@ public final class StreetAppStore {
         return try await catalog.pieces(refs, limit: limit, includingFaded: includingFaded, fix: location.fix)
     }
 
-    func featuredPieces(limit: Int = 20) async throws -> [StreetPiece] {
-        try await catalog.pieces(globalFeed.map { reference($0.workId) }, limit: limit, fix: location.fix)
+    func featuredPieces(limit: Int = 20, includingFaded: Bool = false, items: [FeedItemF]? = nil) async throws -> [StreetPiece] {
+        let places = Dictionary(spots.compactMap { spot in spot.workId.map { ($0, spot) } },
+                                uniquingKeysWith: { first, _ in first })
+        let refs = (items ?? globalFeed).map { item in
+            PieceReference(id: item.workId, spot: places[item.workId], dropId: item.dropId ?? places[item.workId]?.dropId)
+        }
+        return try await catalog.pieces(refs, limit: limit, includingFaded: includingFaded, fix: location.fix)
     }
 
     func claimDrop(dropId: DropId) async throws -> ClaimReceiptF {
@@ -433,9 +497,13 @@ public final class StreetAppStore {
 
     func savedWork(id: WorkId) async throws -> SavedWork {
         if let draft = works.works.first(where: { $0.id == id }) {
-            return try SavedWork(bytes: works.canvas(for: draft).bytes)
+            return try await works.decodedCanvas(for: draft).work
         }
         return try await catalog.read { try SavedWork(bytes: $0.showcaseCanvas(workId: id)) }
+    }
+
+    func thumbnail(id: WorkId) async throws -> UIImage {
+        try await thumbnails.image(for: id) { try await self.savedWork(id: id) }
     }
 
     func publish(_ draft: LocalWorkRecord, at spotId: SpotId?) async throws {

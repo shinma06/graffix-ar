@@ -2,18 +2,25 @@ import SwiftUI
 
 struct SpotDetailSheet: View {
     let store: StreetAppStore
-    let spot: SpotF
+    let pin: RadarPin
     let snapshot: StreetRadarSnapshot
     let onOpenSpotInStreet: (SpotF) -> Void
     let onOpenDropInStreet: (DropF) -> Void
     @State private var notice: String?
     @State private var subscribing = false
     @State private var retry = 0
+    @State private var selectedID: SpotId?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
 
+    private var spot: SpotF { pin.members.first { $0.id == selectedID } ?? pin.spot }
+    private struct Request: Equatable { let spotID: SpotId; let retry: Int }
+
     var body: some View {
+        let detail = store.selectedSpot.flatMap { $0.spot.id == spot.id ? $0 : nil }
+        let piece = snapshot.piece(at: spot)
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 5) {
                         if spot.practiceOnly {
@@ -27,14 +34,44 @@ struct SpotDetailSheet: View {
                         .accessibilityLabel("地点シートを閉じる")
                         .accessibilityIdentifier("map.spot.close")
                 }
-                let piece = snapshot.piece(at: spot)
+                if pin.members.count > 1 {
+                    Picker("この地点の作品", selection: Binding(get: { spot.id }, set: { selectedID = $0 })) {
+                        ForEach(pin.members, id: \.id) { Text($0.title).tag($0.id) }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("map.spot.works")
+                }
+                Button { onOpenSpotInStreet(spot) } label: {
+                    Label("Street で覗く", systemImage: "viewfinder").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(CatalogButtonStyle(filled: true))
+                .accessibilityIdentifier("map.spot.openStreet")
+                let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                                                           : AnyLayout(HStackLayout(spacing: 6))
+                actions {
+                    if let drop = detail?.drop {
+                        Button { onOpenDropInStreet(drop) } label: {
+                            Label(piece?.dropStatus == .alreadyClaimed ? "獲得済み DROP を見る" : "Street で DROP を確認",
+                                  systemImage: "shippingbox")
+                        }
+                        .buttonStyle(CatalogButtonStyle(accent: .catalogMagenta))
+                        .accessibilityIdentifier("map.spot.openDrop")
+                    }
+                    CatalogAction {
+                        guard store.openWalkingRoute(to: spot) else { throw DiscoveryError.walkingRoute }
+                    } label: { Label("徒歩案内", systemImage: "figure.walk") }
+                    .buttonStyle(CatalogButtonStyle())
+                    .accessibilityLabel("マップで徒歩案内")
+                    .accessibilityIdentifier("map.spot.walk")
+                }
                 HStack {
                     Label("展示中 \(snapshot.activeCount(at: spot)) 作品", systemImage: "photo.stack")
                     if let piece { WallFreshnessBadge(freshness: piece.freshness) }
                 }
                 .font(.subheadline.monospacedDigit())
 
-                if let detail = store.selectedSpot, detail.spot.id == spot.id {
+                if let detail {
                     Text("\(detail.creator.name)  @\(detail.creator.id)").font(.headline)
                     if let drop = detail.drop {
                         VStack(alignment: .leading, spacing: 10) {
@@ -48,31 +85,9 @@ struct SpotDetailSheet: View {
                         }
                         .catalogPanel()
                     }
-                    Button { onOpenSpotInStreet(spot) } label: {
-                        Label("Street で覗く", systemImage: "viewfinder").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(CatalogButtonStyle(filled: true))
-                    .accessibilityIdentifier("map.spot.openStreet")
-
-                    if let drop = detail.drop {
-                        Button { onOpenDropInStreet(drop) } label: {
-                            Label(piece?.dropStatus == .alreadyClaimed ? "獲得済み DROP を見る" : "Street で DROP を確認",
-                                  systemImage: "shippingbox")
-                        }
-                        .buttonStyle(CatalogButtonStyle(accent: .catalogMagenta))
-                        .accessibilityIdentifier("map.spot.openDrop")
-                    }
                 } else if notice == nil {
                     ProgressView("地点を読み込み中")
                 }
-
-                CatalogAction {
-                    guard store.openWalkingRoute(to: spot) else { throw DiscoveryError.walkingRoute }
-                } label: {
-                    Label("マップで徒歩案内", systemImage: "figure.walk")
-                }
-                .buttonStyle(CatalogButtonStyle())
-                .accessibilityIdentifier("map.spot.walk")
 
                 Toggle(isOn: Binding(get: { store.location.subscribed }, set: setAlerts)) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -110,7 +125,8 @@ struct SpotDetailSheet: View {
         .preferredColorScheme(.dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.spot.detail")
-        .task(id: retry) {
+        .task(id: Request(spotID: spot.id, retry: retry)) {
+            notice = nil
             do { try await store.selectSpot(spot.id) }
             catch where !Task.isCancelled { notice = "地点を読み込めませんでした。" }
             catch {}

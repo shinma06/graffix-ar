@@ -1,17 +1,32 @@
 import SwiftUI
 
+enum FeedWallSnapshot {
+    @MainActor static func read(from store: StreetAppStore, items: [FeedItemF], editions: [ShowcaseEdition]) async throws
+        -> [WorkId: StreetPiece] {
+        var ids = Set(items.map(\.workId))
+        let featured = editions.map(\.item).filter { ids.insert($0.workId).inserted }
+        let works = items + featured
+        let pieces = try await store.featuredPieces(limit: works.count, includingFaded: true, items: works)
+        return Dictionary(uniqueKeysWithValues: pieces.map { ($0.workId, $0) })
+    }
+}
+
 struct CultureFeedView: View {
     let store: StreetAppStore
     let editions: [ShowcaseEdition]
     let onOpenWorkInStreet: (FeedItemF) -> Void
     let refresh: () async -> Void
     @State private var following = false
-    @State private var featured: [DropId: StreetPiece] = [:]
+    @State private var walls: [WorkId: StreetPiece] = [:]
+    @State private var readFailed = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
 
     private struct Request: Equatable {
-        let ids: [DropId]
+        let heroIDs: [WorkId]
+        let revision: UInt64
+        let followers: Set<CreatorId>?
+        let position: GeoPointF?
         let locker: LockerF
         let active: Bool
     }
@@ -20,7 +35,7 @@ struct CultureFeedView: View {
         let items = following ? store.followingFeed : store.globalFeed
         LazyVStack(alignment: .leading, spacing: 16) {
             let available = editions.filter {
-                let status = featured[$0.id]?.windowStatus
+                let status = walls[$0.item.workId]?.windowStatus
                 return status?.liveWindow == true || status == .upcoming
             }
             if !available.isEmpty {
@@ -44,7 +59,10 @@ struct CultureFeedView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("ストリートフィード").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     Label("端末内のカタログ", systemImage: "internaldrive")
-                        .font(.caption).accessibilityIdentifier("feed.offline")
+                        .font(.caption)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("端末内のカタログ。オフラインで閲覧できます")
+                        .accessibilityIdentifier("feed.offline")
                 }
                 Spacer()
                 CatalogAction { await refresh() } label: { Image(systemName: "arrow.clockwise") }
@@ -58,16 +76,20 @@ struct CultureFeedView: View {
             }
             .modifier(CatalogSegments())
             .accessibilityIdentifier("feed.scope")
-            if items.isEmpty {
+            if readFailed {
+                Label("フィードを読み込めませんでした。「フィードを更新」で再試行できます。", systemImage: "exclamationmark.triangle")
+            } else if following && !store.followingIsComplete {
+                ProgressView("フォロー中の作品を読み込み中")
+            } else if items.isEmpty {
                 ContentUnavailableView(following ? "フォロー中の作品はありません" : "公開作品はありません",
                                        systemImage: "photo.stack",
                                        description: following ? Text("作者のプロフィールからフォローできます。") : nil)
             }
             ForEach(items, id: \.workId) { item in
                 FeedWorkCard(store: store, item: item, edition: editions.first { $0.item.workId == item.workId },
-                             onOpenWorkInStreet: onOpenWorkInStreet)
+                             wall: walls[item.workId], onOpenWorkInStreet: onOpenWorkInStreet)
             }
-            if store.nextPage != nil {
+            if !following && store.nextPage != nil {
                 CatalogAction { try await store.loadMoreFeed() } label: {
                     Label("続きを読み込む", systemImage: "chevron.down")
                 }
@@ -77,17 +99,21 @@ struct CultureFeedView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("feed.list")
-        .task(id: Request(ids: editions.map(\.id), locker: store.locker, active: phase == .active)) {
+        .task(id: Request(heroIDs: editions.map(\.item.workId), revision: store.feedContentRevision,
+                          followers: following ? store.followed : nil, position: store.location.fix?.position,
+                          locker: store.locker, active: phase == .active)) {
             guard phase == .active else { return }
             while !Task.isCancelled {
-                var states: [DropId: StreetPiece] = [:]
-                for edition in editions {
-                    guard !Task.isCancelled else { return }
-                    states[edition.id] = try? await store.piece(workId: edition.item.workId)
-                }
-                guard !Task.isCancelled else { return }
-                featured = states
-                try? await Task.sleep(for: .seconds(30))
+                do {
+                    if following { try await store.loadFollowingFeed() }
+                    let items = following ? store.followingFeed : store.globalFeed
+                    let next = try await FeedWallSnapshot.read(from: store, items: items, editions: editions)
+                    try Task.checkCancellation()
+                    walls = next
+                    readFailed = false
+                } catch where !Task.isCancelled { readFailed = true }
+                catch { return }
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
             }
         }
     }
@@ -107,7 +133,7 @@ struct CultureFeedView: View {
                 Text("\(edition.artist.name) × \(edition.drop.musicCreator)").font(.headline)
                 Label(edition.drop.trackTitle, systemImage: "record.circle").font(.subheadline)
             }
-            DropWindowLabel(drop: edition.drop, piece: featured[edition.id])
+            DropWindowLabel(drop: edition.drop, piece: walls[edition.item.workId])
             RewardSwatch(reward: edition.drop.reward)
             Button {
                 onOpenWorkInStreet(edition.currentItem(in: store))
@@ -126,9 +152,8 @@ private struct FeedWorkCard: View {
     let store: StreetAppStore
     let item: FeedItemF
     let edition: ShowcaseEdition?
+    let wall: StreetPiece?
     let onOpenWorkInStreet: (FeedItemF) -> Void
-    @State private var wall: StreetPiece?
-    @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var name: String {
@@ -187,18 +212,7 @@ private struct FeedWorkCard: View {
             }
         }
         .catalogPanel()
-        .task(id: ReadRequest(item: item, active: phase == .active)) {
-            guard phase == .active else { return }
-            while !Task.isCancelled {
-                let value = try? await store.piece(workId: item.workId)
-                guard !Task.isCancelled else { return }
-                wall = value
-                try? await Task.sleep(for: .seconds(60))
-            }
-        }
     }
-
-    private struct ReadRequest: Equatable { let item: FeedItemF; let active: Bool }
 
     private func reaction(_ kind: ReactionKind, active: Bool, count: UInt32) -> some View {
         let heart = kind == .heart
@@ -220,38 +234,30 @@ private struct FeedWorkCard: View {
 struct ArtworkThumbnail: View {
     let store: StreetAppStore
     let workID: WorkId
-    @State private var image: UIImage?
-    @State private var failed = false
+    @State private var loaded: (id: WorkId, image: UIImage)?
+    @State private var failedID: WorkId?
 
     var body: some View {
         Color.catalogAsphalt
             .aspectRatio(16 / 9, contentMode: .fit)
             .overlay {
-                if let image {
-                    Image(uiImage: image).resizable().scaledToFit()
-                } else if failed {
+                if let loaded, loaded.id == workID {
+                    Image(uiImage: loaded.image).resizable().scaledToFit()
+                } else if failedID == workID {
                     Image(systemName: "photo.badge.exclamationmark")
                 } else { ProgressView() }
             }
             .clipShape(.rect(cornerRadius: 10))
             .accessibilityHidden(true)
             .task(id: workID) {
-                image = nil
-                failed = false
+                guard loaded?.id != workID else { return }
                 do {
-                    let work = try await store.savedWork(id: workID)
-                    let raster = try await Self.thumbnail(work)
+                    let image = try await store.thumbnail(id: workID)
                     try Task.checkCancellation()
-                    image = UIImage(raster: raster)
-                    failed = image == nil
-                } catch where !Task.isCancelled { failed = true }
+                    loaded = (workID, image)
+                    failedID = nil
+                } catch where !Task.isCancelled { failedID = workID }
                 catch {}
             }
-    }
-
-    @concurrent private static func thumbnail(_ work: SavedWork) async throws -> RasterImageF {
-        try Task.checkCancellation()
-        return try work.renderScene(scene: .init(lighting: .dusk, material: .concrete, wallColor: nil),
-                                    framing: .fitWork, width: 480, height: 270)
     }
 }

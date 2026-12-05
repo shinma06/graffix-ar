@@ -16,19 +16,34 @@ struct StreetRadarSnapshot {
 
     func piece(at spot: SpotF) -> StreetPiece? { spot.workId.flatMap { walls[$0] } }
 
-    @MainActor func spots(_ filter: StreetMapFilter, in store: StreetAppStore) -> [SpotF] {
+    func spots(_ filter: StreetMapFilter, in candidates: [SpotF]) -> [SpotF] {
         switch filter {
         case .liveDrops:
-            store.spots.filter { piece(at: $0)?.windowStatus?.liveWindow == true }
+            candidates.filter { piece(at: $0)?.windowStatus?.liveWindow == true }
         case .openWalls:
-            store.mapSpots(filter).filter { !$0.practiceOnly }
+            candidates.filter { $0.kind == .legalWall && !$0.practiceOnly }
         default:
-            store.mapSpots(filter)
+            candidates.filter { filter.kinds.contains($0.kind) }
         }
     }
 
     func activeCount(at spot: SpotF) -> Int {
         walls.values.filter { $0.spot?.position == spot.position && $0.freshness.opacityBps > 0 }.count
+    }
+}
+
+struct RadarPin: Identifiable {
+    let spot: SpotF
+    let members: [SpotF]
+    var id: SpotId { spot.id }
+
+    static func group(_ spots: [SpotF]) -> [Self] {
+        let groups = Dictionary(grouping: spots, by: \.position)
+        var included = Set<GeoPointF>()
+        return spots.compactMap { place in
+            guard included.insert(place.position).inserted, let members = groups[place.position] else { return nil }
+            return Self(spot: members.first { $0.kind != .myPieces } ?? place, members: members)
+        }
     }
 }
 
@@ -39,14 +54,18 @@ public struct StreetMapScreen: View {
     @State private var filter = StreetMapFilter.all
     @State private var snapshot = StreetRadarSnapshot()
     @State private var camera = MapCameraPosition.automatic
+    @State private var visibleRect: MKMapRect?
+    @State private var mapDistance: Double?
+    @State private var hasInitialFocus = false
     @State private var showingList = false
-    @State private var selection: Selection?
+    @State private var selection: RadarPin?
+    @State private var loaded = false
     @State private var locating = false
     @State private var error: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
 
-    private struct Selection: Identifiable { let spot: SpotF; var id: SpotId { spot.id } }
     private struct RadarRequest: Equatable {
         let spots: [SpotF]
         let position: GeoPointF?
@@ -62,7 +81,7 @@ public struct StreetMapScreen: View {
     }
 
     public var body: some View {
-        let spots = snapshot.spots(filter, in: store)
+        let spots = snapshot.spots(filter, in: store.spots)
         let position = store.location.fix?.position
         VStack(spacing: 0) {
             Group {
@@ -70,14 +89,22 @@ public struct StreetMapScreen: View {
                     locationList(spots)
                 } else {
                     Map(position: $camera) {
-                        ForEach(spots, id: \.id) { spot in
+                        ForEach(RadarPin.group(spots)) { pin in
+                            let spot = pin.spot
                             let window = snapshot.piece(at: spot)?.windowStatus
                             Annotation(spot.title, coordinate: spot.radarCoordinate) {
-                                Button { selection = Selection(spot: spot) } label: {
+                                Button { select(pin) } label: {
                                     DropBeaconAnnotation(spot: spot, window: window)
+                                        .overlay(alignment: .topTrailing) {
+                                            if pin.members.count > 1 {
+                                                Text(pin.members.count.formatted()).font(.caption.bold())
+                                                    .padding(4).background(Color.catalogSlate, in: .capsule)
+                                            }
+                                        }
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("\(spot.title)、\(spot.radarAppearance(window: window).label)")
+                                .accessibilityValue(pin.members.count > 1 ? "\(pin.members.count) 件から選択" : "")
                                 .accessibilityIdentifier("map.pin.\(spot.id)")
                             }
                             .annotationTitles(.hidden)
@@ -85,6 +112,17 @@ public struct StreetMapScreen: View {
                     }
                     .mapStyle(.standard(elevation: .realistic, emphasis: .muted, pointsOfInterest: .excludingAll))
                     .mapControls { MapScaleView() }
+                    .onMapCameraChange { context in
+                        visibleRect = context.rect
+                        mapDistance = context.camera.distance
+                    }
+                    .overlay {
+                        if loaded && spots.isEmpty {
+                            Label("該当する地点はありません", systemImage: "mappin.slash")
+                                .font(.headline).padding(12).background(Color.catalogAsphalt, in: .rect(cornerRadius: 12))
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .accessibilityIdentifier("map.region")
                 }
             }
@@ -95,15 +133,23 @@ public struct StreetMapScreen: View {
                     .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
             }
             HStack(spacing: 12) {
-                Label("\(spots.count) 地点", systemImage: "mappin.and.ellipse")
-                    .monospacedDigit()
+                if typeSize.isAccessibilitySize {
+                    Text("\(spots.count) 地点").font(.caption.monospacedDigit())
+                } else {
+                    Label("\(spots.count) 地点", systemImage: "mappin.and.ellipse").monospacedDigit()
+                }
                 Spacer()
                 Button {
                     showingList.toggle()
                 } label: {
-                    Label(showingList ? "地図に戻る" : "地点一覧", systemImage: showingList ? "map" : "list.bullet")
+                    if typeSize.isAccessibilitySize {
+                        Text(showingList ? "地図" : "一覧")
+                    } else {
+                        Label(showingList ? "地図に戻る" : "地点一覧", systemImage: showingList ? "map" : "list.bullet")
+                    }
                 }
                 .buttonStyle(CatalogButtonStyle())
+                .accessibilityLabel(showingList ? "地図に戻る" : "地点一覧")
                 .accessibilityIdentifier("map.list")
             }
             .padding(.horizontal, 16)
@@ -114,6 +160,11 @@ public struct StreetMapScreen: View {
         .foregroundStyle(Color.catalogSilver)
         .tint(Color.catalogCyan)
         .preferredColorScheme(.dark)
+        .onChange(of: store.spots.isEmpty, initial: true) {
+            guard !hasInitialFocus, let city = RadarCity.tokyo.spot(in: store.spots) ?? store.spots.first else { return }
+            hasInitialFocus = true
+            focus(city.radarCoordinate)
+        }
         .onChange(of: position) { _, new in
             if locating, let new { focus(.init(latitude: new.lat, longitude: new.lon)) }
         }
@@ -130,13 +181,14 @@ public struct StreetMapScreen: View {
                     let current = try await StreetRadarSnapshot.read(from: store)
                     try Task.checkCancellation()
                     snapshot = current
+                    loaded = true
                     try await Task.sleep(for: .seconds(30))
                 }
             } catch where !Task.isCancelled { self.error = "地点の開催状況を取得できませんでした。" }
             catch {}
         }
         .sheet(item: $selection) { selected in
-            SpotDetailSheet(store: store, spot: selected.spot, snapshot: snapshot, onOpenSpotInStreet: { spot in
+            SpotDetailSheet(store: store, pin: selected, snapshot: snapshot, onOpenSpotInStreet: { spot in
                 selection = nil
                 onOpenSpotInStreet(spot)
             }, onOpenDropInStreet: { drop in
@@ -149,6 +201,15 @@ public struct StreetMapScreen: View {
         .alert("地図のお知らせ", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("閉じる", role: .cancel) {}
         } message: { Text(error ?? "") }
+    }
+
+    private func select(_ pin: RadarPin) {
+        if let visibleRect, let mapDistance {
+            let point = MKMapPoint(pin.spot.radarCoordinate)
+            let center = MKMapPoint(x: point.x, y: point.y + visibleRect.height * 0.30)
+            camera = .camera(MapCamera(centerCoordinate: center.coordinate, distance: mapDistance))
+        }
+        selection = pin
     }
 
     private func focus(_ coordinate: CLLocationCoordinate2D) {
@@ -188,7 +249,7 @@ public struct StreetMapScreen: View {
             LazyVStack(spacing: 10) {
                 ForEach(spots, id: \.id) { spot in
                     let appearance = spot.radarAppearance(window: snapshot.piece(at: spot)?.windowStatus)
-                    Button { selection = Selection(spot: spot) } label: {
+                    Button { selection = RadarPin(spot: spot, members: [spot]) } label: {
                         HStack(spacing: 14) {
                             Image(systemName: appearance.symbol).foregroundStyle(appearance.tint)
                             VStack(alignment: .leading, spacing: 4) {

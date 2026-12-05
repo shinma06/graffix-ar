@@ -18,10 +18,28 @@ struct LockerReward: Identifiable {
         return rows
     }
 
-    @MainActor func equip(in store: StreetAppStore, onEquipAndSpray: (RewardF) -> Void) async throws {
-        let equipped = try await store.equip(id)
+    @MainActor func equip(in store: StreetAppStore, onEquipAndSpray: (RewardF) async throws -> Void) async throws {
+        guard let unlocked = store.locker.items.first(where: { $0.reward.id == id }) else { throw CoreError.NotEntitled }
         try Task.checkCancellation()
-        onEquipAndSpray(equipped)
+        try await onEquipAndSpray(unlocked.reward)
+        // Spray が装填して画面を切り替えた後でも、成功した装備を記録する。
+        _ = try await store.equip(id)
+    }
+
+    var usage: String {
+        if reward.kind == .cap {
+            switch reward.cap {
+            case .skinny, .needle: return "細い線で輪郭や文字の仕上げに。"
+            case .calligraphy: return "向きを変えながら、太さの違う文字線に。"
+            case .nyFat, .astroFat: return "広い面の塗りや、太い文字線に。"
+            }
+        }
+        switch reward.finish {
+        case .neonLuminous, .uvNight: return "夜の壁で文字の輪郭や光るアクセントに。"
+        case .chrome, .gloss: return "光を拾うハイライトや文字の縁に。"
+        case .plasma: return "鮮やかな差し色で文字やモチーフを強調。"
+        case .matte: return "落ち着いた色面や背景の塗りに。"
+        }
     }
 }
 
@@ -29,7 +47,8 @@ struct InkCapLockerView: View {
     let store: StreetAppStore
     let editions: [ShowcaseEdition]
     let onOpenWorkInStreet: (FeedItemF) -> Void
-    let onEquipAndSpray: (RewardF) -> Void
+    let onEquipAndSpray: (RewardF) async throws -> Void
+    @State private var equipping = false
 
     var body: some View {
         let rewards = LockerReward.rows(editions: editions, locker: store.locker)
@@ -47,6 +66,7 @@ struct InkCapLockerView: View {
                         .font(.subheadline.bold())
                         .foregroundStyle(row.owned == nil ? Color.catalogSilver : .catalogEmerald)
                     RewardSwatch(reward: row.reward)
+                    Text(row.usage).font(.subheadline)
                     if let edition = row.edition {
                         Button { onOpenWorkInStreet(edition.currentItem(in: store)) } label: {
                             Label("\(edition.city)  ·  \(edition.item.title)", systemImage: "mappin.and.ellipse")
@@ -58,10 +78,16 @@ struct InkCapLockerView: View {
                         Text(row.source).accessibilityIdentifier("locker.source")
                     }
                     if row.owned != nil {
-                        CatalogAction { try await row.equip(in: store, onEquipAndSpray: onEquipAndSpray) } label: {
+                        CatalogAction {
+                            guard !equipping else { return }
+                            equipping = true
+                            defer { equipping = false }
+                            try await row.equip(in: store, onEquipAndSpray: onEquipAndSpray)
+                        } label: {
                             Label("装備して Spray", systemImage: "paintbrush.pointed.fill").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(CatalogButtonStyle(filled: true))
+                        .disabled(equipping)
                         .accessibilityIdentifier("locker.equip")
                     }
                 }
