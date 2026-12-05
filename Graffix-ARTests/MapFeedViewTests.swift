@@ -260,10 +260,16 @@ struct MapFeedViewTests {
         }
     }
 
-    @Test func failedDeletionKeepsMarkerExplainsRetryAndOpensTheRestOfTheCatalog() async throws {
+    @Test(arguments: [true, false])
+    func failedDeletionKeepsMarkerExplainsRetryAndOpensTheRestOfTheCatalog(published: Bool) async throws {
         try await withStore { store, repository, name in
-            let draft = try store.saveDraft(bytes: repository.showcaseCanvas(workId: "tokyo-piece"), title: "後で削除")
-            try await store.publish(draft, at: "tokyo-wall")
+            let bytes = try repository.showcaseCanvas(workId: "tokyo-piece")
+            let draft = try store.saveDraft(bytes: bytes, title: "後で削除")
+            if published {
+                try await store.publish(draft, at: "tokyo-wall")
+            } else {
+                try repository.registerDraft(workId: draft.id, bytes: bytes)
+            }
             let storage = FailingStreetStore(name: name)
             let writer = try await StreetAppStore.openSimulation(name: name, storage: storage)
             storage.fault.withLock { $0 = .write }
@@ -281,6 +287,7 @@ struct MapFeedViewTests {
             let recovered = try await StreetAppStore.openSimulation(name: name, storage: storage)
             #expect(recovered.works.pendingDeletions.isEmpty && recovered.works.works.isEmpty)
             #expect(!recovered.globalFeed.contains { $0.workId == draft.id })
+            #expect(throws: CoreError.InvalidInput) { try repository.publish(workId: draft.id, spotId: nil) }
         }
     }
 

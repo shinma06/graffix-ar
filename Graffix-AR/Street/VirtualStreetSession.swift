@@ -193,7 +193,7 @@ final class VirtualStreetSession {
     }
     @ObservationIgnored private var touches: [Touch] = []
     @ObservationIgnored private var lastTouch: Touch?
-    @ObservationIgnored private var lastFrame: ContinuousClock.Instant?
+    @ObservationIgnored private(set) var lastFrame: ContinuousClock.Instant?
     @ObservationIgnored private var holding = false
     @ObservationIgnored private var deliveringTouches = false
     @ObservationIgnored private var drained: [CheckedContinuation<Void, Never>] = []

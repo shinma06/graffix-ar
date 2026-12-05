@@ -90,6 +90,8 @@ python3 scripts/pdd/pdd-check.py --config docs/pdd/pdd-kit.json --verify --mutat
 python3 scripts/pdd/pdd-s2c-guard.py --config docs/pdd/pdd-kit.json
 python3 scripts/check-architecture.py --self-test
 python3 scripts/check-architecture.py
+python3 scripts/check-kani-summary.py --self-test
+python3 scripts/check-release-bundle.py --self-test
 cargo test --manifest-path core/Cargo.toml --locked --workspace
 cargo clippy --manifest-path core/Cargo.toml --locked --workspace --all-targets --all-features -- -D warnings
 cargo check --manifest-path core/Cargo.toml --locked -p graffix-core --lib --target aarch64-apple-ios
@@ -102,12 +104,12 @@ workspace テストには Proptest の生成入力と Stateright の2モデル�
 cargo test --manifest-path core/Cargo.toml --locked --test state_machine -- --nocapture
 cargo install --locked --version 0.68.0 kani-verifier
 cargo kani setup
-cargo kani --manifest-path core/Cargo.toml --lib --workspace --default-unwind 5
+cargo kani --manifest-path core/Cargo.toml --lib --workspace --default-unwind 5 --output-format terse | python3 scripts/check-kani-summary.py
 rustup toolchain install nightly-2026-11-24 --profile minimal --component miri,rust-src
 python3 scripts/ci-timeout.py 900 bash scripts/check-miri.sh
 ```
 
-**Simulator の全件実行**では iPhone 17 Pro と iPhone SE（第3世代）の各機種で単体70件（引数展開後75ケース）と UI 12件、計82件を実行します。Xcode CI も両機種で全件を実行し、署名なしの実機用 Release 配布物を検査します。単体テストは Wall Renderer の3素材×3照明の基準画像、湿潤タイルの転送上限と乾燥後の転送停止を含みます。手順1の後、以下を Bash で実行してください。[Xcode CI](.github/workflows/ci.yml)・[測定条件と合格基準](docs/verification/ACCEPTANCE_MATRIX.md)
+**Simulator の全件実行**では iPhone 17 Pro と iPhone SE（第3世代）の各機種で単体72件（引数展開後78ケース）と UI 12件、計84件を実行します。Xcode CI も両機種で全件を実行し、署名なしの実機用 Release 配布物を `scripts/check-release-bundle.py` で検査します。単体テストは Wall Renderer の3素材×3照明の基準画像、湿潤タイルの転送上限と乾燥後の転送停止を含みます。手順1の後、以下を Bash で実行してください。[Xcode CI](.github/workflows/ci.yml)・[測定条件と合格基準](docs/verification/ACCEPTANCE_MATRIX.md)
 
 ```bash
 set -e

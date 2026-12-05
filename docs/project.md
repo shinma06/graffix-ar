@@ -9,7 +9,7 @@
 | Wave 1 | Graffix Core の保存・描画・収集・地図から20入口を呼び出す。S2C の登録と境界差分試験が全入口を対象とする |
 | Wave 2 / 3 | Wall Renderer・AVAudioEngine・Core Haptics・Virtual Street Wall、続いて Street / Spray / Map / Feed & Profile とオリジナルの世界カタログ |
 | Wave 4 | 実機で缶・壁・人物遮蔽・音を校正し、配信元を接続する段階。権利・位置同意・既存作品の移行を確認 |
-| ビルドと合格条件 | Rust で Proptest、専用 CI で Stateright の削除・装備2モデル、Kani の20ハーネス、Miri のカーネル27件と選定39件を実行する。Xcode CI は iOS 27.0 の 17 Pro と SE で各82件（単体70件・引数展開後75ケース、UI 12件）を実行する。Metal の9構成と湿潤タイル転送量、Release の実行ファイルと Privacy Manifest を検査する。物理センサー・人物遮蔽・音と触覚は実機で観察する。[手順](../README.md)・[受入表](verification/ACCEPTANCE_MATRIX.md) |
+| ビルドと合格条件 | Rust で Proptest、専用 CI で Stateright の削除・装備2モデル、Kani の20ハーネス、Miri のカーネル27件と選定39件を実行する。Xcode CI は iOS 27.0 の 17 Pro と SE で各84件（単体72件・引数展開後78ケース、UI 12件）を実行する。Metal の9構成と湿潤タイル転送量、Release の実行ファイルと Privacy Manifest を検査する。物理センサー・人物遮蔽・音と触覚は実機で観察する。[手順](../README.md)・[受入表](verification/ACCEPTANCE_MATRIX.md) |
 | 統合と記録 | worker の feature → develop、独立 reviewer が同一 head の `Rust core (Linux)`・`iOS app (Xcode)`・`Verus PDD and architecture`・`Kani, Miri & Stateright` を確認。develop → main は別 PR。Entire Trail に意図・証跡・所見を記録し、checkpoint は専用非公開 remote に保管 |
 
 ## 開発環境と署名

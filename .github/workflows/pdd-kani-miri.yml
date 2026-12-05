@@ -58,6 +58,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 scripts/check-kani-summary.py --self-test
           cargo kani --manifest-path core/Cargo.toml --lib --workspace --default-unwind 5 --jobs 2 --output-format terse |
             python3 scripts/check-kani-summary.py
       - name: Miri でカーネル全件と Graffix Core の安全性を検査

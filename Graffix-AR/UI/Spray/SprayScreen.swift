@@ -6,7 +6,6 @@ struct SprayScreen: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var panel: Panel?
-    @State private var clearConfirmation = false
     @State private var title = ""
     @State private var saved: LocalWorkRecord?
     @State private var saving = false
@@ -49,8 +48,7 @@ struct SprayScreen: View {
                             Spacer()
                             StreetIcon(title: "レイヤー", symbol: "square.3.layers.3d", id: "spray.layers.list", tint: StreetTheme.violet) { panel = .layers }
                             StreetIcon(title: "壁をクリア", symbol: "eraser", id: "spray.clear") {
-                                studio.press(false)
-                                clearConfirmation = true
+                                studio.requestClearConfirmation()
                             }
                         }
                         CanCapWheel(studio: studio, detail: false)
@@ -84,7 +82,7 @@ struct SprayScreen: View {
             case .save: saveSheet
             }
         }
-        .confirmationDialog("壁の塗膜をクリアしますか？", isPresented: $clearConfirmation) {
+        .confirmationDialog("壁の塗膜をクリアしますか？", isPresented: $studio.clearConfirmation) {
             Button("クリア", role: .destructive) { Task { await studio.perform(.clear) } }
             Button("キャンセル", role: .cancel) {}
         }

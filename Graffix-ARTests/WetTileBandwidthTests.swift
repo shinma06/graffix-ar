@@ -8,6 +8,16 @@ final class WetTileBandwidthTests: XCTestCase {
         frame.patches.reduce(0) { $0 + UInt64($1.colorRgba.count + $1.surfaceRgba.count) }
     }
 
+    private func wetPixels(in store: DirtySurfaceTextureStore) -> Int {
+        var aux = [UInt8](repeating: 0, count: PaintTile.planeBytes)
+        var count = 0
+        for entry in store.visibleTiles {
+            entry.tile.auxTexture.getBytes(&aux, bytesPerRow: 64 * 4, from: MTLRegionMake2D(0, 0, 64, 64), mipmapLevel: 0)
+            for i in stride(from: 0, to: aux.count, by: 4) where aux[i] > 0 { count += 1 }
+        }
+        return count
+    }
+
     func testContinuousStrokeUploadsOnlyChangedRectanglesAndNewTileClears() throws {
         let store = DirtySurfaceTextureStore(device: try WallFixture.device()), engine = Engine()
         var input = WallFixture.input()
@@ -62,6 +72,7 @@ final class WetTileBandwidthTests: XCTestCase {
         try store.apply(setup, fullResync: engine.fullPatches)
         XCTAssertGreaterThan(store.visibleTiles.count, 128)
         XCTAssertGreaterThan(patchBytes(setup), 4 << 20)
+        XCTAssertGreaterThan(wetPixels(in: store), 0, "初期同期で湿り画素が GPU へ転送される")
         input.dtSeconds = 0.02
         var previousBurst = setup.canvasMs
         var bursts = [UInt64](), lastFrame = setup.canvasMs
@@ -86,11 +97,7 @@ final class WetTileBandwidthTests: XCTestCase {
         XCTAssertGreaterThan(bursts.reduce(0, +), 4 << 20)
         XCTAssertGreaterThanOrEqual(lastFrame - previousBurst, 500, "乾燥完了後500 msの転送は0 B")
         // 公開済み全タイルの GPU テクスチャから最終の湿りを読み戻す。
-        var aux = [UInt8](repeating: 0, count: PaintTile.planeBytes)
-        for entry in store.visibleTiles {
-            entry.tile.auxTexture.getBytes(&aux, bytesPerRow: 64 * 4, from: MTLRegionMake2D(0, 0, 64, 64), mipmapLevel: 0)
-            XCTAssertTrue(stride(from: 0, to: aux.count, by: 4).allSatisfy { aux[$0] == 0 })
-        }
+        XCTAssertEqual(wetPixels(in: store), 0, "乾燥完了後は全タイルの湿り画素が 0")
         print("Wall Renderer 乾燥 \(store.visibleTiles.count) タイル、転送 \(bursts) B、最終転送 \(previousBurst) ms、観測終了 \(lastFrame) ms")
     }
 }

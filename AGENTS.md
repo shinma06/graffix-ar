@@ -25,9 +25,11 @@ python3 scripts/pdd/pdd-check.py --config docs/pdd/pdd-kit.json --verify --mutat
 python3 scripts/pdd/pdd-s2c-guard.py --config docs/pdd/pdd-kit.json
 python3 scripts/check-architecture.py --self-test
 python3 scripts/check-architecture.py
+python3 scripts/check-kani-summary.py --self-test
+python3 scripts/check-release-bundle.py --self-test
 cargo test --manifest-path core/Cargo.toml --locked --workspace
 cargo test --manifest-path core/Cargo.toml --locked --test state_machine -- --nocapture
-cargo kani --manifest-path core/Cargo.toml --lib --workspace --default-unwind 5
+cargo kani --manifest-path core/Cargo.toml --lib --workspace --default-unwind 5 --output-format terse | python3 scripts/check-kani-summary.py
 ./scripts/check-miri.sh
 cargo clippy --manifest-path core/Cargo.toml --locked --workspace --all-targets --all-features -- -D warnings
 cargo check --manifest-path core/Cargo.toml --locked -p graffix-core --lib --target aarch64-apple-ios
@@ -44,7 +46,7 @@ xcodebuild build -project Graffix-AR.xcodeproj -scheme Graffix-AR \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
 ```
 
-Commit `Graffix-AR/Generated/graffix_core.swift` byte-for-byte as generated, including trailing whitespace. When bumping UniFFI regenerate inside `core/` as the build script does. Run the Release bundle gate from `.github/workflows/ci.yml` and all 70 unit tests (75 parameter-expanded cases) and 12 UI tests on both iOS 27.0 Simulator models, iPhone 17 Pro and iPhone SE (3rd generation). The suites cover Street, Spray, Map and Feed & Profile, including claims, locker equipment, imported works, Metal pixels and tile uploads, timelapse export and a deterministic Reel share destination. Device acceptance covers ARKit vertical planes, LiDAR, outdoor geotracking, physical sound and haptics.
+Commit `Graffix-AR/Generated/graffix_core.swift` byte-for-byte as generated, including trailing whitespace. When bumping UniFFI regenerate inside `core/` as the build script does. Run `scripts/check-release-bundle.py` (with `--self-test`) on the Release app bundle and all 72 unit tests (78 parameter-expanded cases) and 12 UI tests on both iOS 27.0 Simulator models, iPhone 17 Pro and iPhone SE (3rd generation). The suites cover Street, Spray, Map and Feed & Profile, including claims, locker equipment, imported works, Metal pixels and tile uploads, timelapse export and a deterministic Reel share destination. Device acceptance covers ARKit vertical planes, LiDAR, outdoor geotracking, physical sound and haptics.
 
 ## Entire Trails and credentials
 

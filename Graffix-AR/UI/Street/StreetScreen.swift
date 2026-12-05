@@ -151,7 +151,7 @@ struct StreetScreen: View {
                     do { try gallery.startReplay() } catch { message = error.streetMessage }
                 }.accessibilityHidden(true)
             }
-            ViewfinderCorners().stroke(.white.opacity(0.74), lineWidth: 1.5)
+            ViewfinderCorners().stroke(StreetTheme.chalk.opacity(0.74), lineWidth: 1.5)
                 .padding(12).allowsHitTesting(false).accessibilityHidden(true)
             VStack {
                 ViewThatFits(in: .horizontal) {

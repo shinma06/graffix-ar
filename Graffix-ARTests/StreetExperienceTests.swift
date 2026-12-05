@@ -284,6 +284,57 @@ struct StreetExperienceTests {
         #expect(spraying == 0)
     }
 
+    @Test func requestClearConfirmationStopsActiveSprayImmediately() {
+        let studio = SprayStudio(), rect = CGRect(x: 0, y: 0, width: 400, height: 400)
+        studio.press(true)
+        #expect(studio.virtual.can.spraying && !studio.clearConfirmation)
+        studio.requestClearConfirmation()
+        #expect(studio.clearConfirmation && !studio.virtual.can.spraying)
+
+        studio.clearConfirmation = false
+        let start = ContinuousClock.now
+        studio.press(true)
+        studio.virtual.aim(at: CGPoint(x: 180, y: 200), in: rect, time: start)
+        #expect(studio.virtual.inputs(through: start).contains { $0.1.spraying })
+
+        studio.requestClearConfirmation()
+        #expect(studio.clearConfirmation && !studio.virtual.can.spraying)
+        let after = ContinuousClock.now
+        let released = studio.virtual.inputs(through: after)
+        #expect(!released.isEmpty && released.allSatisfy { !$0.1.spraying })
+        for frame in 1...10 {
+            let samples = studio.virtual.inputs(through: after + .milliseconds(frame * 16))
+            #expect(samples.allSatisfy { !$0.1.spraying })
+        }
+    }
+
+    @Test func delayedFrameThresholdSkipsAt51msAllowsAt48msAndStopClearsLastFrame() {
+        let session = VirtualStreetSession(), rect = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let start = ContinuousClock.now
+        session.aim(at: CGPoint(x: 200, y: 200), in: rect, time: start)
+        #expect(session.inputs(through: start).count == 1)
+        #expect(session.lastFrame == start)
+
+        let at48 = start + .milliseconds(48)
+        let samples48 = session.inputs(through: at48)
+        #expect(samples48.count == 1 && samples48.first?.1.spraying == true)
+
+        let at98 = at48 + .milliseconds(50)
+        let samples50 = session.inputs(through: at98)
+        #expect(samples50.count == 1 && samples50.first?.1.spraying == true)
+
+        let at149 = at98 + .milliseconds(51)
+        #expect(session.inputs(through: at149).isEmpty)
+
+        let at165 = at149 + .milliseconds(16)
+        let resumed = session.inputs(through: at165)
+        #expect(resumed.count == 1 && resumed.first?.1.spraying == true)
+        #expect(session.lastFrame == at165)
+
+        session.stop()
+        #expect(session.lastFrame == nil)
+    }
+
     @Test func stationarySprayStartsAt150msAndMovingAgainRestartsTheWait() {
         let session = VirtualStreetSession(), rect = CGRect(x: 0, y: 0, width: 400, height: 400)
         let start = ContinuousClock.now
