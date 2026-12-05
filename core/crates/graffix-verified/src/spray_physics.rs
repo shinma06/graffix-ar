@@ -834,10 +834,14 @@ mod tests {
 
     // SPEC-01 が B に割り当てる8語の固定ベクトル。A の公開 API には乱数状態を加えない。
     fn sample_words(state: &mut u32) -> [u32; 8] {
-        std::array::from_fn(|_| {
+        let mut words = [0; 8];
+        let mut index = 0;
+        while index < words.len() {
             *state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            *state
-        })
+            words[index] = *state;
+            index += 1;
+        }
+        words
     }
 
     #[test]
@@ -848,11 +852,12 @@ mod tests {
             let mut used = [[false; 4]; 2];
             for _ in 0..200 {
                 let words = sample_words(&mut state);
-                for (slot, word) in [words[1], words[3]].into_iter().enumerate() {
-                    let width = 1 + (word >> 30) as usize;
-                    histogram[slot][width - 1] += 1;
-                    used[slot][width - 1] = true;
-                }
+                let first = (words[1] >> 30) as usize;
+                let second = (words[3] >> 30) as usize;
+                histogram[0][first] += 1;
+                histogram[1][second] += 1;
+                used[0][first] = true;
+                used[1][second] = true;
             }
             assert_eq!(used, [[true; 4]; 2], "seed {seed}");
         }

@@ -193,6 +193,7 @@ final class VirtualStreetSession {
     }
     @ObservationIgnored private var touches: [Touch] = []
     @ObservationIgnored private var lastTouch: Touch?
+    @ObservationIgnored private(set) var lastFrame: ContinuousClock.Instant?
     @ObservationIgnored private var holding = false
     @ObservationIgnored private var deliveringTouches = false
     @ObservationIgnored private var drained: [CheckedContinuation<Void, Never>] = []
@@ -235,6 +236,9 @@ final class VirtualStreetSession {
     }
 
     func inputs(through now: ContinuousClock.Instant) -> [(ContinuousClock.Instant, VirtualCanInput)] {
+        // 停止明けは、配送待ちのタッチより先に合成標本で Core の時計を進めない。
+        let delayedFrame = lastFrame.map { now - $0 > .milliseconds(50) } ?? false
+        lastFrame = now
         let ready = touches.prefix { $0.time <= now }
         var result: [(ContinuousClock.Instant, VirtualCanInput)] = []
         for touch in ready {
@@ -251,7 +255,7 @@ final class VirtualStreetSession {
         // 指が止まったら最後の点で噴射を続ける。移動中はタッチの時刻だけで進める。
         if let lastTouch, lastTouch.pressed {
             // 静止した指の位置は UIKit から再配送されない。短い移動配送の空白を超えてから噴射を再開する。
-            if touches.isEmpty && result.isEmpty && (holding || now - lastTouch.time >= .milliseconds(150)) {
+            if !delayedFrame && touches.isEmpty && result.isEmpty && (holding || now - lastTouch.time >= .milliseconds(150)) {
                 var input = can
                 input.spraying = true
                 input.aim(at: lastTouch.point, in: lastTouch.rect)
@@ -268,6 +272,7 @@ final class VirtualStreetSession {
     private func clearInput() {
         touches.removeAll(keepingCapacity: true)
         lastTouch = nil
+        lastFrame = nil
         holding = false
         can.spraying = false
     }

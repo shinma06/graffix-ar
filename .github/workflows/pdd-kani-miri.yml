@@ -1,0 +1,66 @@
+name: Rust モデル検査
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: formal-models-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Kani, Miri & Stateright
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KANI_VERSION: 0.68.0
+      MIRI_NIGHTLY: nightly-2026-11-24
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core
+          cache-bin: false
+      - name: 削除復旧・収集・装備の全到達状態を探索
+        run: cargo test --manifest-path core/Cargo.toml --locked --test state_machine -- --nocapture
+      - name: Kani と Miri のキャッシュ
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: formal-tools-${{ runner.os }}-${{ runner.arch }}-${{ env.KANI_VERSION }}-${{ env.MIRI_NIGHTLY }}
+          path: |
+            ~/.cargo/bin/kani
+            ~/.cargo/bin/cargo-kani
+            ~/.kani/kani-0.68.0
+            ~/.rustup/toolchains/nightly-2026-08-21-*
+            ~/.rustup/toolchains/nightly-2026-11-24-*
+            ~/.cache/miri
+      - name: 固定版の検証器を準備
+        timeout-minutes: 6
+        run: |
+          rustup set profile minimal
+          if [[ ! -x "$HOME/.cargo/bin/cargo-kani" ]]; then
+            cargo install --locked --version "$KANI_VERSION" kani-verifier
+          fi
+          cargo kani setup
+          cargo kani --version
+          rustup toolchain install "$MIRI_NIGHTLY" --profile minimal --component miri,rust-src
+          cargo +"$MIRI_NIGHTLY" miri setup
+      - name: Kani でライブラリの全ハーネスを検証
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/check-kani-summary.py --self-test
+          cargo kani --manifest-path core/Cargo.toml --lib --workspace --default-unwind 5 --jobs 2 --output-format terse |
+            python3 scripts/check-kani-summary.py
+      - name: Miri でカーネル全件と Graffix Core の安全性を検査
+        timeout-minutes: 16
+        run: python3 scripts/ci-timeout.py 900 bash scripts/check-miri.sh

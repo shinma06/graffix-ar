@@ -128,7 +128,7 @@ struct StreetMapScreen: View {
                 MapFilterBar(filter: $filter, spots: store.spots, jump: { focus($0.radarCoordinate) }, locate: locate)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
+                    .shadow(color: StreetTheme.shadow.opacity(0.35), radius: 5, y: 2)
             }
             HStack(spacing: 12) {
                 if typeSize.isAccessibilitySize {

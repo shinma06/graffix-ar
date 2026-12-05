@@ -104,6 +104,59 @@ pub struct Batch {
     pub flow: u16,
     pub gain: u16,
 }
+// A 100 ms tick can round to 101 ms. The previous partial interval adds at most 15 ms.
+fn sample_steps(first: bool, spatial: bool, distance_steps: u32, elapsed: u32) -> (u32, u32) {
+    if first {
+        (1, 0)
+    } else if spatial {
+        (distance_steps.min(64), elapsed)
+    } else {
+        let steps = elapsed / 16;
+        (steps, steps * 16)
+    }
+}
+
+fn interval_mass(flow: u16, covered_ms: u32, remainder: &mut u32) -> u32 {
+    let weighted = u32::from(flow) * covered_ms + *remainder;
+    *remainder = weighted % 16;
+    weighted / 16
+}
+
+// Integer error accumulation produces the same floor(mass * i / steps) prefixes
+// without two divisions per dab. The final carry is zero after a full period.
+struct Doses {
+    steps: u32,
+    whole: u16,
+    extra: u32,
+    carry: u32,
+}
+
+impl Doses {
+    fn new(mass: u32, steps: u32) -> Self {
+        Self {
+            steps,
+            whole: (mass / steps) as u16,
+            extra: mass % steps,
+            carry: 0,
+        }
+    }
+
+    fn next(&mut self) -> u16 {
+        self.carry += self.extra;
+        if self.carry >= self.steps {
+            self.carry -= self.steps;
+            self.whole + 1
+        } else {
+            self.whole
+        }
+    }
+}
+
+fn mist_dose(dose: u16, spatial: bool) -> Option<u16> {
+    let mist = dose / 12;
+    (mist > 0 && (!spatial || mist >= 7)).then_some(mist)
+}
+
 impl Painter {
     pub fn begin(ordinal: u32, uv: Vec2, now: u32) -> Self {
         Self {
@@ -145,26 +198,17 @@ impl Painter {
         }
         // Preserve the 16 ms clock when slow. Moving across a footprint can flush a
         // fractional interval; its mass, including the integer remainder, is conserved.
-        let (steps, covered_ms) = if first {
-            (1, 0)
-        } else if spatial {
-            (distance_steps.min(64), elapsed)
-        } else {
-            (time_steps, time_steps * 16)
-        };
-        let weighted = u32::from(flow) * covered_ms + self.flow_remainder;
+        let (steps, covered_ms) = sample_steps(first, spatial, distance_steps, elapsed);
         let mass = if first {
             u32::from(flow)
         } else {
-            weighted / 16
+            interval_mass(flow, covered_ms, &mut self.flow_remainder)
         };
-        if !first {
-            self.flow_remainder = weighted % 16;
-        }
         let start = self.previous;
         let delta = uv - start;
         batch.flow = flow;
         batch.gain = spray_distance_gain(n.distance_mm);
+        let mut doses = Doses::new(mass, steps);
         for i in 1..=steps {
             let fraction = if first {
                 1.
@@ -173,7 +217,7 @@ impl Painter {
             };
             let point = start + delta * fraction;
             let at = self.last_ms + covered_ms * i / steps;
-            let dose = (mass * i / steps - mass * (i - 1) / steps) as u16;
+            let dose = doses.next();
             self.sample(point, n, at, (shape, dose, spatial), cells, &mut batch);
             self.previous = point;
         }
@@ -227,10 +271,9 @@ impl Painter {
         }
         // A separate 1 mm speck below half an RGBA8 level cannot be seen, even
         // at full coverage with the thin-film gain. Preserve normal spray timing.
-        let mist_flow = dose / 12;
-        if mist_flow == 0 || (spatial && mist_flow < 7) {
+        let Some(mist_flow) = mist_dose(dose, spatial) else {
             return;
-        }
+        };
         for pair in words[4..].as_chunks::<2>().0 {
             let u = (i64::from(pair[0] % 2001) - 1000) * i64::from(dab.side_mm) / 800;
             let t = i64::from(pair[1] % 2001) - 1000;
@@ -252,6 +295,77 @@ impl Painter {
         }
     }
 }
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn spatial_substeps_are_bounded() {
+        let distance_steps: u32 = kani::any();
+        let elapsed: u32 = kani::any();
+        kani::assume(distance_steps > elapsed / 16);
+        let (steps, covered) = sample_steps(false, true, distance_steps, elapsed);
+        assert!(steps > 0 && steps <= 64 && steps <= distance_steps);
+        assert_eq!(covered, elapsed);
+    }
+
+    #[kani::proof]
+    fn interval_retains_fractional_mass() {
+        let flow: u16 = kani::any();
+        let elapsed: u32 = kani::any();
+        let previous: u32 = kani::any();
+        kani::assume(flow <= 10_000 && elapsed <= 400_000 && previous < 16);
+        let mut remainder = previous;
+        let mass = interval_mass(flow, elapsed, &mut remainder);
+        assert!(remainder < 16);
+        assert_eq!(16 * mass + remainder, u32::from(flow) * elapsed + previous);
+    }
+
+    #[kani::proof]
+    fn dose_schedule_starts_with_exact_mass() {
+        let mass = kani::any::<u32>();
+        let steps = u32::from(kani::any::<u8>());
+        kani::assume(steps > 0 && steps <= 64 && mass <= 10_000 * steps);
+        let split = Doses::new(mass, steps);
+        assert_eq!(split.carry, 0);
+        assert!(split.extra < steps && split.whole <= 10_000);
+        assert_eq!(u32::from(split.whole) * steps + split.extra, mass);
+    }
+
+    #[kani::proof]
+    fn substep_doses_conserve_mass() {
+        let steps = u32::from(kani::any::<u8>());
+        let whole = kani::any::<u16>();
+        let extra = u32::from(kani::any::<u8>());
+        kani::assume(steps > 0 && steps <= 64 && extra < steps && whole <= 10_000);
+        // Each step conserves mass/steps plus its incoming fractional carry.
+        // Summing this equality over a period and using carry < steps gives
+        // total == mass, since the initial carry is zero and the total is integral.
+        let mass = u32::from(whole) * steps + extra;
+        let before = u32::from(kani::any::<u8>());
+        kani::assume(before < steps);
+        let mut split = Doses {
+            steps,
+            whole,
+            extra,
+            carry: before,
+        };
+        let dose = split.next();
+        assert!(split.carry < steps);
+        assert_eq!(u32::from(dose) * steps + split.carry, mass + before);
+    }
+
+    #[kani::proof]
+    fn mist_requires_visible_flow() {
+        let dose: u16 = kani::any();
+        let spatial = kani::any();
+        match mist_dose(dose, spatial) {
+            Some(mist) => assert!(mist > 0 && mist == dose / 12 && (!spatial || mist >= 7)),
+            None => assert!(dose < 12 || (spatial && dose < 84)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

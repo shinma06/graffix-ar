@@ -89,9 +89,17 @@ final class LocalWorkStore {
         var index = Index(directory: directory)
         let decoder = JSONDecoder()
         for file in urls where file.pathExtension == "json" || file.pathExtension == "deleting" {
+            let sourceID = file.deletingPathExtension().lastPathComponent
             guard let data = try? Data(contentsOf: file),
                   var record = try? decoder.decode(LocalWorkRecord.self, from: data),
-                  file.deletingPathExtension().lastPathComponent == record.id else { continue }
+                  sourceID == record.id else {
+                // マーカー名は確認済み原稿の元ファイル名。旧形式にも取込時と同じ ID を使う。
+                if file.pathExtension == "deleting",
+                   (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                    index.files[Self.importID(for: sourceID)] = file
+                }
+                continue
+            }
             if record.canonical != true {
                 record.id = Self.importID(for: record.id)
             }
@@ -222,8 +230,8 @@ final class LocalWorkStore {
         recordFiles[record.id] = marker
     }
 
-    func delete(_ record: LocalWorkRecord) throws {
-        guard let file = recordFiles[record.id], file.pathExtension == "deleting" else { throw CoreError.Conflict }
+    func deleteFiles(for id: WorkId) throws {
+        guard let file = recordFiles[id], file.pathExtension == "deleting" else { throw CoreError.Conflict }
         importLock.lock()
         defer { importLock.unlock() }
         func removeIfPresent(_ url: URL) throws {
@@ -231,20 +239,17 @@ final class LocalWorkStore {
             catch let error as CocoaError where error.code == .fileNoSuchFile {}
         }
         try removeIfPresent(file.deletingPathExtension().appendingPathExtension("gfxc"))
-        if record.canonical != true {
-            let imported = worksDir.appendingPathComponent("imports", isDirectory: true)
-                .appendingPathComponent(record.id)
-            for ext in ["gfxc", "json"] {
-                try removeIfPresent(imported.appendingPathExtension(ext))
-            }
+        let imported = worksDir.appendingPathComponent("imports", isDirectory: true).appendingPathComponent(id)
+        for ext in ["gfxc", "json"] {
+            try removeIfPresent(imported.appendingPathExtension(ext))
         }
     }
 
-    func finishDeletion(_ record: LocalWorkRecord) throws {
-        guard let marker = recordFiles[record.id], marker.pathExtension == "deleting" else { throw CoreError.Conflict }
+    func finishDeletion(_ id: WorkId) throws {
+        guard let marker = recordFiles[id], marker.pathExtension == "deleting" else { throw CoreError.Conflict }
         try FileManager.default.removeItem(at: marker)
-        recordFiles[record.id] = nil
-        works.removeAll { $0.id == record.id }
+        recordFiles[id] = nil
+        works.removeAll { $0.id == id }
     }
 
     /// 保存時のデフォルトタイトル。

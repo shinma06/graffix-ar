@@ -44,11 +44,17 @@ struct PaintTile {
         auxTexture = aux
     }
 
-    func clear() {
+    /// 実際に replace する矩形の両面を数える。行末のストライド余白は転送しない。
+    func write(region: MTLRegion, color: UnsafeRawPointer, aux: UnsafeRawPointer, bytesPerRow: Int) -> Int {
+        colorTexture.replace(region: region, mipmapLevel: 0, withBytes: color, bytesPerRow: bytesPerRow)
+        auxTexture.replace(region: region, mipmapLevel: 0, withBytes: aux, bytesPerRow: bytesPerRow)
+        return region.size.width * region.size.height * 8
+    }
+
+    func clear() -> Int {
         let region = MTLRegionMake2D(0, 0, Self.side, Self.side)
-        Self.zeros.withUnsafeBytes { bytes in
-            colorTexture.replace(region: region, mipmapLevel: 0, withBytes: bytes.baseAddress!, bytesPerRow: Self.side * 4)
-            auxTexture.replace(region: region, mipmapLevel: 0, withBytes: bytes.baseAddress!, bytesPerRow: Self.side * 4)
+        return Self.zeros.withUnsafeBytes { bytes in
+            write(region: region, color: bytes.baseAddress!, aux: bytes.baseAddress!, bytesPerRow: Self.side * 4)
         }
     }
 }
@@ -66,6 +72,7 @@ final class DirtySurfaceTextureStore {
 
     private(set) var currentView: WallViewF?
     private(set) var lastRevision: UInt64 = 0
+    private(set) var uploadedBytes: UInt64 = 0
     private(set) var layers = [LayerF]()
     private(set) var visibleTiles = [(key: PaintTile.Key, tile: PaintTile, plasma: Bool)]()
     var residentBytes: Int { tiles.count * tileBytes }
@@ -166,16 +173,13 @@ final class DirtySurfaceTextureStore {
             }
         }
 
-        func write(to tile: PaintTile) {
-            let stride = Int(patch.width) * 4
-            func copy(_ bytes: Data, _ texture: MTLTexture) {
-                bytes.withUnsafeBytes { source in
-                    texture.replace(region: region, mipmapLevel: 0,
-                                    withBytes: source.baseAddress!.advanced(by: byteOffset), bytesPerRow: stride)
+        func write(to tile: PaintTile) -> Int {
+            patch.colorRgba.withUnsafeBytes { color in
+                patch.surfaceRgba.withUnsafeBytes { aux in
+                    tile.write(region: region, color: color.baseAddress!.advanced(by: byteOffset),
+                               aux: aux.baseAddress!.advanced(by: byteOffset), bytesPerRow: Int(patch.width) * 4)
                 }
             }
-            copy(patch.colorRgba, tile.colorTexture)
-            copy(patch.surfaceRgba, tile.auxTexture)
         }
     }
 
@@ -228,9 +232,9 @@ final class DirtySurfaceTextureStore {
             next[key] = tile
             clear.append(tile)
         }
-        for tile in clear { tile.clear() }
+        for tile in clear { uploadedBytes += UInt64(tile.clear()) }
         for upload in uploads {
-            if let tile = next[upload.key] { upload.write(to: tile) }
+            if let tile = next[upload.key] { uploadedBytes += UInt64(upload.write(to: tile)) }
         }
         visibleTiles = surface.layers.filter(\.visible).flatMap { layer in
             next.compactMap { key, tile in

@@ -4,6 +4,10 @@ import Observation
 import UIKit
 import UserNotifications
 
+struct PendingWorkDeletion: LocalizedError {
+    var errorDescription: String? { "削除を完了できませんでした。次回の起動時に再開します" }
+}
+
 enum StreetMapFilter: CaseIterable, Hashable {
     case all, liveDrops, nightNeon, openWalls, mine
 
@@ -265,7 +269,7 @@ final class StreetAppStore {
         followed = Set(preferences.stringArray(forKey: "street.following") ?? [])
     }
 
-    @concurrent private static func repository(store: LocalStreetStore, links: [CatalogLinkF]) async throws -> StreetRepository {
+    @concurrent private static func repository(store: any StreetStore, links: [CatalogLinkF]) async throws -> StreetRepository {
         try StreetRepository.withCatalogLinks(store: store, links: links)
     }
 
@@ -283,12 +287,13 @@ final class StreetAppStore {
 
     /// 位置・時計を注入する場合は、作品、収集記録、フォロー、購読設定も専用領域に分ける。
     static func openSimulation(name: UUID, nowMs: (@Sendable () -> UInt64)? = nil,
-                               links: [CatalogLinkF] = [], works: LocalWorkStore? = nil) async throws -> StreetAppStore {
+                               links: [CatalogLinkF] = [], works: LocalWorkStore? = nil,
+                               storage: (any StreetStore)? = nil) async throws -> StreetAppStore {
         let directory = URL.applicationSupportDirectory.appending(path: "StreetSimulation").appending(path: name.uuidString)
         guard let defaults = UserDefaults(suiteName: "Graffix.StreetSimulation." + name.uuidString) else {
             throw CoreError.Conflict
         }
-        let repo = try await repository(store: LocalStreetStore(directory: directory), links: links)
+        let repo = try await repository(store: storage ?? LocalStreetStore(directory: directory), links: links)
         let clock: @Sendable () -> UInt64
         if let nowMs {
             clock = nowMs
@@ -321,8 +326,8 @@ final class StreetAppStore {
 
     private func load() async throws {
         for id in works.pendingDeletions {
-            let draft = try await removeDraft(id)
-            try works.finishDeletion(draft)
+            // 失敗した原稿のマーカーは残し、他の削除とカタログの読込を続ける。
+            try? await completeDeletion(id)
         }
         location.onLocationChange = { [weak self] in
             guard let self else { return }
@@ -554,26 +559,26 @@ final class StreetAppStore {
     func deleteWork(id: WorkId) async throws {
         guard changingWorks.insert(id).inserted else { throw CoreError.Conflict }
         defer { changingWorks.remove(id) }
-        let draft = try await removeDraft(id)
-        publishFeed(try await catalog.feed(after: nil))
-        try await refreshMap()
-        try works.finishDeletion(draft)
-    }
-
-    private func removeDraft(_ id: WorkId) async throws -> LocalWorkRecord {
         guard let draft = works.works.first(where: { $0.id == id }) else { throw CoreError.InvalidInput }
         try works.beginDeletion(draft)
+        do { try await completeDeletion(id) }
+        catch { throw PendingWorkDeletion() }
+        publishFeed(try await catalog.feed(after: nil))
+        try await refreshMap()
+    }
+
+    private func completeDeletion(_ id: WorkId) async throws {
         let creator = Self.localCreatorID
         try await catalog.read { repository in
             if try repository.profile(id: creator).works.contains(id) {
                 try repository.unpublish(workId: id)
             }
         }
-        try works.delete(draft)
+        try works.deleteFiles(for: id)
         try await catalog.deleteDraft(id)
         await thumbnails.invalidate(id)
         preferences.removeObject(forKey: "street.alignment." + id)
-        return draft
+        try works.finishDeletion(id)
     }
 
     func exportTimelapse(workId: WorkId, scene: SceneConfigF, speed: Float) async throws {

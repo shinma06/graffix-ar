@@ -6,7 +6,7 @@ use crate::scene::Bounds;
 use crate::spray::spray_wetness;
 use crate::timelapse::{ordered, Event};
 use std::collections::BTreeMap;
-use std::ops::Bound::{Excluded, Unbounded};
+use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 const SIDE: u32 = 64;
 const PIXELS: usize = 64 * 64;
@@ -212,6 +212,21 @@ pub struct LiveRaster {
     last_dry: u32,
     cursor: Option<Key>,
 }
+fn tile_fits(resident: usize, staging: usize, external: usize) -> bool {
+    let Some(available) = CPU_LIMIT.checked_sub(external) else {
+        return false;
+    };
+    resident <= MAX_TILES
+        && staging <= available / TILE_STORAGE
+        && resident <= available / (TILE_STORAGE + PATCH_STORAGE)
+}
+
+// Start after the last processed key; wrap once, even if that key was evicted.
+fn drying_ranges<K: Copy>(cursor: Option<K>) -> impl Iterator<Item = (Bound<K>, Bound<K>)> {
+    std::iter::once((cursor.map_or(Unbounded, Excluded), Unbounded))
+        .chain(cursor.map(|k| (Unbounded, Included(k))))
+}
+
 /// The candidate owns only touched tiles until all capacity checks pass.
 struct Staging<'a> {
     old: &'a Tiles,
@@ -237,10 +252,7 @@ impl<'a> Staging<'a> {
         if let std::collections::btree_map::Entry::Vacant(e) = self.changed.entry(k) {
             let original = if self.rebuild { None } else { self.old.get(&k) };
             self.count += usize::from(original.is_none());
-            if self.count > MAX_TILES
-                || (self.old.len() + n + 1) * TILE_STORAGE + self.external > CPU_LIMIT
-                || self.count * (TILE_STORAGE + PATCH_STORAGE) + self.external > CPU_LIMIT
-            {
+            if !tile_fits(self.count, self.old.len() + n + 1, self.external) {
                 return Err(CoreError::CapacityReached);
             }
             e.insert(original.cloned().unwrap_or_default());
@@ -355,15 +367,8 @@ impl LiveRaster {
             }
             cursor = None;
         } else if due {
-            let start = self.cursor.map_or(Unbounded, Excluded);
-            let keys: Vec<_> = self
-                .tiles
-                .range((start, Unbounded))
-                .chain(
-                    self.tiles
-                        .iter()
-                        .take_while(|(k, _)| self.cursor.is_some_and(|c| **k <= c)),
-                )
+            let keys: Vec<_> = drying_ranges(self.cursor)
+                .flat_map(|bounds| self.tiles.range(bounds))
                 .filter(|(_, t)| t.wet)
                 .take(DRY_TILES)
                 .map(|(&k, _)| k)
@@ -622,6 +627,51 @@ impl LiveRaster {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+    #[kani::proof]
+    fn union_of_clipped_rects_contains_both() {
+        let (w, h) = (kani::any(), kani::any());
+        let clipped = || {
+            DirtyRect {
+                x: kani::any(),
+                y: kani::any(),
+                width: kani::any(),
+                height: kani::any(),
+            }
+            .clip(w, h)
+        };
+        if let (Some(a), Some(b)) = (clipped(), clipped()) {
+            let u = a.union(b);
+            assert_eq!(u.clip(w, h), Some(u));
+            for r in [a, b] {
+                assert!(u.x <= r.x && u.y <= r.y);
+                assert!(u.x + u.width >= r.x + r.width && u.y + u.height >= r.y + r.height);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn resident_and_staged_tiles_fit_both_budgets() {
+        let (resident, staging, external) = (kani::any(), kani::any(), kani::any());
+        if tile_fits(resident, staging, external) {
+            assert!(resident <= MAX_TILES);
+            assert!(resident * (TILE_STORAGE + PATCH_STORAGE) + external <= CPU_LIMIT);
+            assert!(staging * TILE_STORAGE + external <= CPU_LIMIT);
+        }
+    }
+
+    #[kani::proof]
+    fn wet_tiles_rotate_without_repetition() {
+        use std::ops::RangeBounds;
+        let cursor: Option<u32> = kani::any();
+        let key: u32 = kani::any();
+        let mut order = drying_ranges(cursor);
+        let first = order.next().unwrap().contains(&key);
+        let wrapped = order.next().is_some_and(|range| range.contains(&key));
+        assert!(order.next().is_none());
+        assert_ne!(first, wrapped);
+        assert_eq!(first, cursor.is_none_or(|last| key > last));
+    }
+
     #[kani::proof]
     fn clipped_rect_stays_in_bounds() {
         let r = DirtyRect {

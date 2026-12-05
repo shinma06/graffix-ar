@@ -343,9 +343,22 @@ fn illumination(lighting: Lighting, p: Vec2, view: &View, work: Option<Bounds>) 
     (e, key_amount * (key[0] + key[1] + key[2]) / 3.0)
 }
 
-fn tone(c: f32) -> u8 {
-    let mapped = 1.0 - (-c.max(0.0) * EXPOSURE).exp();
-    (linear_to_srgb(mapped) * 255.0 + 0.5) as u8
+fn tone(c: f32) -> f32 {
+    if c <= 0. || c.is_nan() {
+        return 0.;
+    }
+    let mapped = 1.0 - (-c * EXPOSURE).exp();
+    linear_to_srgb(mapped)
+}
+
+fn opaque_rgba(srgb: [f32; 3]) -> [u8; 4] {
+    let [r, g, b] = srgb.map(|c| (c * 255.0 + 0.5) as u8);
+    [r, g, b, 255]
+}
+
+fn pigment_alpha(coverage: u8, uv_channel: u8, uv_mix: f32) -> f32 {
+    let uv = f32::from(uv_channel) / 255.;
+    f32::from(coverage) / 255. * (1. - uv + uv * uv_mix)
 }
 
 pub fn lighting_for_scene(
@@ -472,7 +485,7 @@ impl Bloom {
                     rgb[c] += 0.65 * w * blurred[c]
                 }
             }
-            out.extend_from_slice(&[tone(rgb[0]), tone(rgb[1]), tone(rgb[2]), 255]);
+            out.extend_from_slice(&opaque_rgba(rgb.map(tone)));
         }
     }
 }
@@ -523,9 +536,7 @@ pub fn compose(
                 let Some((color, surface)) = raster.sample(l.id, p, now) else {
                     continue;
                 };
-                let a = f32::from(color[3]) / 255.;
-                let uv = f32::from(surface[3]) / 255.;
-                let alpha = a * (1. - uv + uv * uv_mix);
+                let alpha = pigment_alpha(color[3], surface[3], uv_mix);
                 if alpha == 0. {
                     continue;
                 }
@@ -554,7 +565,7 @@ pub fn compose(
             }
         } else {
             for rgb in &lit {
-                out.extend_from_slice(&[tone(rgb[0]), tone(rgb[1]), tone(rgb[2]), 255]);
+                out.extend_from_slice(&opaque_rgba(rgb.map(tone)));
             }
         }
         if y + 1 < h {
@@ -569,6 +580,40 @@ pub fn compose(
     }
     out
 }
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    #[kani::proof]
+    fn tonemapped_channels_saturate_and_are_opaque() {
+        // exp/pow accuracy is exercised by the scene pixel tests under Miri.
+        let radiance: f32 = kani::any();
+        if radiance <= 0. || radiance.is_nan() {
+            assert_eq!(tone(radiance), 0.);
+        }
+        let rgb: [f32; 3] = kani::any();
+        let pixel = opaque_rgba(rgb);
+        assert_eq!(pixel[3], 255);
+        for i in 0..3 {
+            if rgb[i] <= 0. || rgb[i].is_nan() {
+                assert_eq!(pixel[i], 0);
+            }
+            if rgb[i] >= 1. {
+                assert_eq!(pixel[i], 255);
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn daylight_hides_uv_for_every_coverage() {
+        let lux = kani::any();
+        let elevation = kani::any();
+        kani::assume(lux >= 1000 && elevation >= 6000);
+        let mix = lighting_for_scene(lux, elevation);
+        let alpha = pigment_alpha(kani::any(), 255, f32::from(mix.uv_bps) / 10000.);
+        assert_eq!(alpha, 0.);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

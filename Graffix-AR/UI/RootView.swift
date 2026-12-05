@@ -66,8 +66,9 @@ struct RootView: View {
                 opened = try await StreetAppStore.open()
                 #endif
                 appStore = opened
+                if !opened.works.pendingDeletions.isEmpty { restoreError = PendingWorkDeletion().streetMessage }
                 do { try await navigation.studio.restore(from: opened.locker) }
-                catch { restoreError = error.streetMessage }
+                catch { restoreError = [restoreError, error.streetMessage].compactMap { $0 }.joined(separator: "\n") }
             } catch { message = error.streetMessage }
         }
         .streetError($restoreError)

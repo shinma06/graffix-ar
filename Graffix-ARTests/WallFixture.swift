@@ -10,6 +10,21 @@ extension DirtySurfaceTextureStore {
 }
 
 enum WallFixture {
+    struct Pixels {
+        let image: CGImage
+        let bytes: Data
+
+        init(_ image: CGImage) throws {
+            self.image = image
+            self.bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+
+        func rgb(_ x: Int, _ y: Int) -> SIMD3<Int> {
+            let i = y * image.bytesPerRow + x * 4
+            return SIMD3(Int(bytes[i + 2]), Int(bytes[i + 1]), Int(bytes[i]))
+        }
+    }
+
     static let base = LayerF(id: 1, role: .base, finish: .matte, visible: true)
     static let uvLayer = LayerF(id: 2, role: .tag, finish: .uvNight, visible: true)
     static let day = computeLightingState(ambientLux: 1000, sunElevationMdeg: 6000)

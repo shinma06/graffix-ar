@@ -221,6 +221,20 @@ pub fn visible_map_spots(
     out
 }
 
+#[cfg(kani)]
+#[kani::proof]
+fn radius_and_heading_accept_boundary_inputs() {
+    let (meters, radius): (u32, u32) = (kani::any(), kani::any());
+    assert_eq!(
+        in_map_radius(meters, radius),
+        meters != u32::MAX && meters <= radius
+    );
+    let heading: i64 = kani::any();
+    assert!(normalized_heading(heading) < 36_000);
+    let delta = signed_heading_delta(heading, 0);
+    assert!((-18_000..18_000).contains(&delta));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

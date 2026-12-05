@@ -21,6 +21,7 @@ final class SprayStudio {
         didSet { virtual.can.lighting = light.preset }
     }
     var error: String?
+    var clearConfirmation = false
     var audio = true {
         didSet { sensory.feedback.audioEnabled = audio }
     }
@@ -64,6 +65,11 @@ final class SprayStudio {
             if !pressed { virtual.releaseAim() }
             virtual.can.spraying = pressed
         }
+    }
+
+    func requestClearConfirmation() {
+        press(false)
+        clearConfirmation = true
     }
 
     func edit(_ action: VirtualLayerEdit) async throws {

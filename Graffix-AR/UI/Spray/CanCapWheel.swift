@@ -9,7 +9,7 @@ private struct CapFace: View {
         case .skinny: StreetTheme.amber; case .needle: StreetTheme.cyan; case .calligraphy: StreetTheme.violet
         }
         ZStack {
-            Ellipse().fill(.linearGradient(colors: [.white, .gray, StreetTheme.slate], startPoint: .topLeading, endPoint: .bottomTrailing))
+            Ellipse().fill(.linearGradient(colors: [StreetTheme.chalk, StreetTheme.steel, StreetTheme.slate], startPoint: .topLeading, endPoint: .bottomTrailing))
             RoundedRectangle(cornerRadius: 5).fill(.linearGradient(colors: [color, color.opacity(0.55)], startPoint: .top, endPoint: .bottom))
                 .frame(width: 26, height: 24)
             Capsule().fill(StreetTheme.asphalt)

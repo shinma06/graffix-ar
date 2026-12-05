@@ -39,6 +39,28 @@ pub struct Timeline {
     pub duration_ms: u32,
     counts: Vec<(u32, u32)>,
 }
+fn progress_fraction(t: u32, duration: u32) -> f32 {
+    if duration == 0 {
+        1.
+    } else {
+        t.min(duration) as f32 / duration as f32
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn progress_is_bounded_and_monotone() {
+    // Adjacent seeks include fractional progress, a saturated seek, and zero duration.
+    let t = u32::from(kani::any::<u8>());
+    let duration = u32::from(kani::any::<u8>());
+    let a = progress_fraction(t, duration) * 10_000.;
+    let b = progress_fraction(t + 1, duration) * 10_000.;
+    assert!(0. <= a && a <= b && b <= 10_000.);
+    if t >= duration {
+        assert_eq!(a, 10_000.);
+    }
+}
+
 impl Timeline {
     pub fn build(doc: &Drawing) -> Self {
         let marks = events(doc);
@@ -96,11 +118,7 @@ impl Timeline {
                 .map(|i| i as u32),
             visible_dabs,
             visible_drips,
-            fraction: if self.duration_ms == 0 {
-                1.
-            } else {
-                t.min(self.duration_ms) as f32 / self.duration_ms as f32
-            },
+            fraction: progress_fraction(t, self.duration_ms),
         }
     }
 }
