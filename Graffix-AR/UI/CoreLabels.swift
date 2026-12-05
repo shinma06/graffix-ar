@@ -79,3 +79,22 @@ extension WallColorF {
         }
     }
 }
+
+/// Street、地図、作品プレビューが共用する展示場所の表記と壁素材。
+struct CatalogWall {
+    let city: String
+    let material: WallMaterialF
+
+    static let featuredWork: WorkId = "tokyo-piece"
+    private static let showcase: [(WorkId, SpotId, CatalogWall)] = [
+        (featuredWork, "tokyo-wall", Self(city: "TOKYO", material: .metalShutter)),
+        ("london-piece", "london-wall", Self(city: "LONDON", material: .brick)),
+        ("nyc-piece", "nyc-wall", Self(city: "NYC", material: .concrete)),
+        ("berlin-piece", "berlin-wall", Self(city: "BERLIN", material: .concrete))
+    ]
+
+    static func resolve(_ work: WorkId, spot: SpotF? = nil) -> Self {
+        showcase.first { $0.0 == work || $0.1 == spot?.id }?.2
+            ?? Self(city: spot?.title ?? "作品", material: .concrete)
+    }
+}

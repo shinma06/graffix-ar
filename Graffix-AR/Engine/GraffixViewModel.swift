@@ -40,6 +40,12 @@ final class GraffixViewModel {
     private(set) var canRedo = false
     /// Can-shake level 0..1 reported by the core (real mode's かすれ meter).
     private(set) var shakeLevel: Float = 0
+    private(set) var flare: FlareConeF?
+    private(set) var projectedFlare: [CGPoint] = []
+    private(set) var tiltDegrees = 0
+    private(set) var trackingWall = false
+    private(set) var layers: [LayerF] = []
+    private(set) var selectedLayerID: LayerId?
 
     var sprayMode: SprayModeF = .casual {
         didSet {
@@ -84,18 +90,23 @@ final class GraffixViewModel {
         engine.setPreset(preset: preset)
         engine.setCap(cap: cap)
         motion.onImpulse = { [weak self] impulse in
-            guard let self, feedback.isRunning else { return }
+            guard let self, feedback.source == .ar, feedback.isRunning else { return }
             engine.shakeWithImpulse(impulseBps: impulse)
-        }
-        feedback.onReset = { [weak self] in
-            self?.sprayInput.invalidate()
-            self?.spraying = false
-            self?.engine.stopSensory()
         }
     }
 
     func attach(renderer: WallCanvasRenderer) {
         self.renderer = renderer
+    }
+
+    func updatePose(tracking: TrackingStateF, tilt: Int32) {
+        let lostWall = trackingWall && tracking != .normal
+        trackingWall = tracking == .normal
+        tiltDegrees = Int(tilt / 1000)
+        if lostWall {
+            spraying = false
+            unlock()
+        }
     }
 
     // MARK: - Status text
@@ -128,13 +139,17 @@ final class GraffixViewModel {
         lidarFused = out.distanceLidarFused
         strokeActive = out.strokeActive
         shakeLevel = out.spray.shakeLevel
+        flare = out.flareCone
+        layers = out.layers
+        selectedLayerID = out.selectedLayerId
         wallCount = engine.wallCount()
         canUndo = engine.canUndo()
         canRedo = engine.canRedo()
-        if inputGeneration == nil || inputGeneration == sprayInput.snapshot.generation {
+        if feedback.source == .ar, inputGeneration == nil || inputGeneration == sprayInput.snapshot.generation {
             feedback.apply(out.audio, sharpness: out.spray.density)
         }
         renderer?.update(out, engine: engine)
+        projectedFlare = renderer?.projectedFlare(out) ?? []
     }
 
     private func renderCanvas() {
@@ -148,7 +163,7 @@ final class GraffixViewModel {
     }
 
     func unlock() {
-        feedback.reset()
+        resetARFeedback()
         engine.unlock()
     }
 
@@ -180,14 +195,22 @@ final class GraffixViewModel {
 
     // MARK: - 缶を振る (shake detection)
 
+    func resetARFeedback() {
+        if feedback.source == .ar { feedback.reset() }
+    }
+
     func startShakeDetection() {
-        feedback.activate()
+        feedback.activate(for: .ar) { [weak self] in
+            self?.sprayInput.invalidate()
+            self?.spraying = false
+            self?.engine.stopSensory()
+        }
         motion.start()
     }
 
     func stopShakeDetection() {
         motion.stop()
-        feedback.deactivate()
+        feedback.deactivate(for: .ar)
     }
 
 }
@@ -198,6 +221,7 @@ final class GraffixViewModel {
 final class SprayInput: Sendable {
     struct Snapshot: Sendable {
         var pressed = false
+        var pressureBps: UInt16 = 10_000
         var generation: UInt64 = 0
     }
     private let state = OSAllocatedUnfairLock(initialState: Snapshot())
@@ -214,5 +238,6 @@ final class SprayInput: Sendable {
     }
 
     var snapshot: Snapshot { state.withLock { $0 } }
+    func setPressure(_ bps: UInt16) { state.withLock { $0.pressureBps = bps } }
     var value: Bool { snapshot.pressed }
 }

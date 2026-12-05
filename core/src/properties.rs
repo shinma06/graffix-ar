@@ -57,7 +57,6 @@ fn encoded(samples: &[(u8, u8, i8, i8, u16)]) -> Drawing {
             p,
             n,
             i as u32 * 16,
-            0,
             true,
             &crate::spray::restore_cells(&doc, usize::MAX).unwrap(),
         );

@@ -332,7 +332,7 @@ fn illumination(lighting: Lighting, p: Vec2, view: &View, work: Option<Bounds>) 
             let r2 = d.x * d.x + d.y * d.y;
             let h2 = STREETLIGHT_OUT_M * STREETLIGHT_OUT_M;
             let falloff = (h2 / (h2 + r2)).powf(1.5);
-            ([0.018, 0.022, 0.04], [1.00, 0.82, 0.55], 2.6 * falloff)
+            ([0.018, 0.022, 0.04], [1.00, 0.82, 0.55], 0.22 * falloff)
         }
     };
     let e = [
@@ -469,7 +469,7 @@ impl Bloom {
                 let row = (y + i).saturating_sub(BLUR_RADIUS).min(height - 1);
                 let blurred = self.rows[row % ROWS][x];
                 for c in 0..3 {
-                    rgb[c] += 0.35 * w * blurred[c]
+                    rgb[c] += 0.65 * w * blurred[c]
                 }
             }
             out.extend_from_slice(&[tone(rgb[0]), tone(rgb[1]), tone(rgb[2]), 255]);
@@ -541,7 +541,7 @@ pub fn compose(
                     let pigment = f32::from(color[i]) / f32::from(color[3]);
                     rgb[i] = rgb[i] * (1. - alpha) + (pigment * grain * ambient + spec) * alpha;
                     glow[i] = glow[i] * (1. - alpha)
-                        + pigment * alpha * f32::from(surface[2]) / 255. * bloom * pulse;
+                        + pigment * alpha * f32::from(surface[2]) / 255. * bloom * pulse * 1.65;
                 }
             }
             lit[x] = std::array::from_fn(|i| rgb[i] + glow[i]);
@@ -636,6 +636,87 @@ mod tests {
         assert_eq!(a.len(), 64 * 48 * 4);
         assert!(a.chunks(4).all(|p| p[3] == 255));
         assert_eq!(a, blank(view, scene(Lighting::Day, Material::Brick)));
+    }
+
+    #[test]
+    fn studio_light_orders_bare_walls_and_emissive_paint_spills_outside_coverage() {
+        use crate::canvas::Drawing;
+        use crate::ffi::{LayerId, MarkF, MarkKindF, SprayCapF, StrokeF};
+        use crate::live::Update;
+        let dab = MarkF {
+            kind: MarkKindF::Dab,
+            u_m: 0.,
+            v_m: 0.,
+            side_mm: 70,
+            up_mm: 70,
+            down_mm: 70,
+            flow_bps: 10000,
+            softness_bps: 1200,
+            offset_ms: 0,
+        };
+        for finish in [FinishF::UvNight, FinishF::NeonLuminous, FinishF::Plasma] {
+            let mut layer = Drawing::base_layer();
+            layer.finish = finish;
+            let doc = Drawing {
+                layers: vec![layer],
+                strokes: vec![std::sync::Arc::new(StrokeF {
+                    layer_id: LayerId::BASE,
+                    cap: SprayCapF::NYFat,
+                    color: ColorF {
+                        r: 165,
+                        g: 80,
+                        b: 255,
+                        a: 255,
+                    },
+                    start_ms: 0,
+                    marks: vec![dab],
+                })],
+                ..Drawing::default()
+            };
+            let mut paint = LiveRaster::default();
+            paint.update(&doc, Update::Rebuild, 0).unwrap();
+            for framing in [
+                Framing::Distance(3.),
+                Framing::FitWork,
+                Framing::Distance(6.),
+            ] {
+                let view = view_for(doc.bounds(), framing, 240, 180);
+                let render =
+                    |r, light| compose(r, view, scene(light, Material::Concrete), doc.bounds(), 0);
+                let empty = LiveRaster::default();
+                let day = render(&empty, Lighting::Day);
+                let dusk = render(&empty, Lighting::Dusk);
+                let night = render(&empty, Lighting::Night);
+                for ((n, e), d) in night
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(dusk.as_chunks::<4>().0)
+                    .zip(day.as_chunks::<4>().0)
+                {
+                    assert!(luminance(n) < luminance(e) && luminance(e) < luminance(d));
+                }
+                if finish == FinishF::UvNight {
+                    assert_eq!(render(&paint, Lighting::Day), day);
+                }
+                let lit = render(&paint, Lighting::Night);
+                let center = (90 * 240 + 120) * 4;
+                assert!(
+                    luminance(&lit[center..center + 4])
+                        > luminance(&night[center..center + 4]) + 25.
+                );
+                assert!(
+                    (121..160).any(|x| {
+                        let i = (90 * 240 + x) * 4;
+                        paint
+                            .sample(LayerId::BASE, view.wall_at(x as u32, 90), 0)
+                            .is_none()
+                            && lit[i + 2] > night[i + 2].saturating_add(3)
+                    }),
+                    "missing spill for {finish:?} at {framing:?}"
+                );
+            }
+        }
     }
 
     #[test]

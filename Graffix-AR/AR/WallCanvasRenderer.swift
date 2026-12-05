@@ -8,6 +8,13 @@ import UIKit
 final class WallCanvasRenderer {
     private weak var arView: ARView?
     private let wall: ARWallRealityBridge?
+    private var artwork: ARWallRealityBridge?
+    private var surface: StreetWallSurface?
+    private var viewingArtwork = false
+    private var lockedFrame: CanvasFrameF?
+    private var lockID: UInt64?
+    var alignment = StreetAlignment()
+    var usesEnvironmentLight = true
     private var highlightEntity: ModelEntity?
     private var highlightSizeKey: (Int, Int) = (-1, -1)
     private var highlightLocked = false
@@ -28,7 +35,44 @@ final class WallCanvasRenderer {
     }
 
     func update(_ frame: FrameOutputF, engine: Engine) {
-        wall?.update(frame, engine: engine)
+        if lockID != frame.lockedWallId {
+            lockID = frame.lockedWallId
+            lockedFrame = lockID == nil ? nil : frame.view?.frame ?? engine.canvasSnapshot().frame
+        }
+        if let surface, let artwork {
+            if let lockedFrame {
+                artwork.displayArtwork(surface, on: alignment.apply(to: lockedFrame),
+                                       light: usesEnvironmentLight ? frame.lighting : nil)
+            } else {
+                artwork.hide()
+            }
+        } else if !viewingArtwork {
+            wall?.update(frame, engine: engine)
+        }
+    }
+
+    /// 実壁のレティクルは同じ壁座標とカメラの射影を使う。
+    func projectedFlare(_ frame: FrameOutputF) -> [CGPoint] {
+        guard !viewingArtwork, let arView, let basis = lockedFrame, let uv = frame.sprayUv, let cone = frame.flareCone else { return [] }
+        func vec(_ p: Vec3F) -> SIMD3<Float> { SIMD3(p.x, p.y, p.z) }
+        let u = vec(basis.axisU), v = vec(basis.axisV)
+        let center = vec(basis.origin) + u * uv.x + v * uv.y
+        return (0..<32).compactMap { index in
+            let angle = Float(index) * .pi / 16
+            let vertical = Float(index < 16 ? cone.upMm : cone.downMm) * sin(angle)
+            let horizontal = Float(cone.sideMm) * cos(angle)
+            return arView.project(center + (u * horizontal + v * vertical) / 1000)
+        }
+    }
+
+    func show(_ next: StreetWallSurface?, viewingArtwork: Bool) {
+        guard next !== surface || viewingArtwork != self.viewingArtwork, let arView else { return }
+        self.viewingArtwork = viewingArtwork
+        artwork?.hide()
+        artwork = next.flatMap { ARWallRealityBridge(arView: arView, using: $0.renderer) }
+        surface = next
+        lockID = nil
+        if viewingArtwork { wall?.hide() }
     }
 
     func requestCanvasRender(engine: Engine) {
@@ -38,7 +82,7 @@ final class WallCanvasRenderer {
     // MARK: - Aim/lock highlight
 
     func updateHighlight(plane: PlaneRenderInfo?, locked: Bool) {
-        guard let arView, let plane, !(locked && wall?.showsPaint == true) else {
+        guard let arView, let plane, !(locked && (artwork?.showsPaint ?? wall?.showsPaint) == true) else {
             highlightEntity?.parent?.removeFromParent()
             highlightEntity = nil
             return

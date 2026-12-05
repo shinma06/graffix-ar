@@ -50,6 +50,7 @@ Swift 6 は権限・センサー・媒体・ストレージ・画面を担当す
 | `lock_wall(id) / unlock() / set_mode(mode) / undo() / redo() / clear()` | 既存の壁と履歴操作。仮想壁は同じ plane/frame 入力を供給し、同じ tick/render 路を通る |
 | `add_layer(role:RoleF,finish:FinishF)->LayerId`、`select_layer(id)`、`remove_layer(id)`、`move_layer(id,index:u8)`、`set_layer_visible(id,visible:bool)`、`layers()->Vec<LayerF>` | 背面 index=0。`LayerF{id,role,finish,visible}`。初回描画は Base/Matte、既存の層を選んで描く。別 finish の選択は対応層を選ぶか追加する。削除・並替・表示を含めて undo。最終層削除で空。selected_layer() と FrameOutputF.selected_layer_id は選択中の LayerId、空のとき None。噴射中は選択済み層と input.layer_id の一致を要求し、不一致は InvalidInput。finish 不一致・空の層リストでは吐出を止める |
 | `set_spray_color_rgb(color:ColorF)`、`preview_flare_cone(cap,distance_mm,tilt_mdeg)->FlareConeF` | Locker の reward.color（alpha=255）を装填する。set_color でパレットに戻る。対応する仕上げ層を選択し reward.cap を tick に渡す。FrameOutputF.flare_cone は距離推定があるときの同じ `{side_mm,up_mm,down_mm}`（u16）、距離未取得なら None |
+| `preview_full_flow_drips(distance_mm:u32)->u8` | 液だれ警告のプレビュー。新しいセルへの全圧1サンプルを既存の `spray_drip_step(0,10000,distance_mm,0)` に渡し、その本数を返す。Swift は1本以上なら警告を表示する |
 | `serialize_canvas()->bytes / load_canvas(bytes)`、`SavedWork.new(bytes)` | SPEC-02 に従う。保存失敗時は原稿を保持。`render_scene(config,distance_m)` は3照明×3素材、0.5…30 m。`timelapse_export(request)` は fps・時刻・フレーム画像を B で決める |
 | `wall_replay_frame(work_id:WorkId,t_ms:u32)->WallReplayFrameF` | `{work_id,t_ms:u32,duration_ms:u32,canvas_ms:u32,patches:Vec<DirtyPatchF>,complete:bool}`。時刻を期間にクランプ。同じ場所で再生し、後方 seek は全層を再構築。再生が編集用 revision を消費しない |
 | `SavedWork.wall_replay_player(work_id)->WallReplayPlayer`、`advance_to(time_ms)->WallReplayFrameF` | プレイヤーごとに直列に呼ぶ。初回と後方 seek の reset_surface=true は全層を透明にしてから適用。前進では前回以降の mark と湿りの変化を含む差分、同時刻は空列。stateless の wall_replay_frame は常に全面。各プレイヤーの差分は返却順に適用する |
@@ -72,16 +73,18 @@ W1-B は確保済みの容量と要求容量を照合し、W2-A は同じ GPU �
 | 場面・観測する操作 | 安定した accessibilityIdentifier |
 |---|---|
 | タブ移動 | `tab.street`、`tab.spray`、`tab.map`、`tab.feed` |
-| Street の面選択、補正、作品・リプレイ、反応、音楽、獲得、缶 | `street.{camera,permission,virtualWall,anchorTier,align,confirm,can}`、`street.piece.<id>`、`street.replay.{start,pause,seek,close}`、`street.{heart,fire,musicLink,claimDrop,claimStatus,creator}` |
+| Street の面選択、補正、作品・リプレイ、反応、音楽、獲得、缶 | `street.{camera,permission,virtualWall,anchorTier,align,confirm,can}`、`street.piece.<id>`、`street.replay.{start,pause,seek,close}`、`street.{heart,fire,musicLink,claimDrop,claimStatus,creator}`、シート内の獲得 `street.drop.claim`、位置補正確定 `street.align.apply` |
 | AR Photo / Reel | `capture.{photo,reel,start,stop,preview,creditArtist,creditTrack,occlusion,share,save,cancel}`。初期クレジットは両方 ON。共有前にプレビュー、キャンセルで一時ファイル削除 |
 | Spray の操作と選択 | `spray.{lock,virtualWall,trigger,pressure,tilt,shake,shakeRing,distance,flareReticle,capWheel,undo,redo,save}`、`spray.mode.<key>`、`spray.cap.<key>`、`spray.finish.<key>`、`spray.color.<key>`、`spray.{audio,haptics}` |
-| 層と仮想入力 | `spray.layers.{list,add}`、`spray.layer.<id>.{select,visible,forward,backward,remove}`、`spray.role.<key>`、`virtual.{pointer,distance,tilt,pressure,exit}`、`virtual.light.<key>`、`virtual.material.<key>` |
+| 層と仮想入力 | `spray.layers.{list,rows,add}`、`spray.layer.<id>.{select,visible,forward,backward,remove}`、`spray.role.<key>`、`virtual.{pointer,distance,tilt,pressure,exit}`、`virtual.light.<key>`、`virtual.material.<key>` |
 | Map の選択、地点・報酬・徒歩案内・通知 | `map.{list,filters,region,subscribe,unsubscribe}`、`map.filter.<key>`、`map.pin.<id>`、`map.row.<id>`、`map.spot.{detail,reward,window,walk,openStreet}` |
 | Feed、プロフィール、公開、Locker | `feed.{list,refresh,offline}`、`feed.item.<id>`、`feed.{replay,drop,profile}`、`profile.{name,verified,works,locker,publish,unpublish}`、`profile.link.<key>`、`profile.work.<id>`、`locker.reward.<id>`、`locker.{equip,source}` |
 | 作品詳細、Scene Lighting Preview、タイムラプス・動画 | `worksList.row.<id>`、`workDetail.mode`、`workDetail.scene.{lighting,material,distance,preview,caption}`、`workDetail.scene.wallColor.<id>`、`workDetail.timelapse.{preview,playPause,scrubber,speed,status,export,cancel,credit}` |
 
 現行の `workDetail.timelapse.legacyNote` は記録時刻のない作品の表示と回帰テストで使う。Wave 3 が `WorkDetailView` を置換するまで保持し、置換時に取込済み作品の説明とテストを同時更新する。
 
-仮想入力のスライダーは VoiceOver の増減に対応。Scene と Virtual は Day/Dusk/Night × Concrete/Brick/MetalShutter。AR Reel は縦1080×1920、30 fps、最大30秒の H.264、権利確認済みのアプリ生成音のみ任意で含む。Timelapse MP4 は横1920×1080、30 fps、最大60秒、末尾45フレームは完成画。作品の縦横比を保ち余白を入れる。×1/2/4/8 再生・シーク、書出しの進捗・取消を備える。音楽リンクの再生音や周囲のマイク音を自動収録しない。
+仮想入力のスライダーは VoiceOver の増減に対応。Scene と Virtual は Day/Dusk/Night × Concrete/Brick/MetalShutter。AR Reel は取得に遅延があるとき、次の壁画像を取得時刻のコマに置き、間のコマを直前の画像で埋める。停止後の尺には最後の表示を使う。AR Reel は縦1080×1920、30 fps、最大30秒の H.264、権利確認済みのアプリ生成音のみ任意で含む。Timelapse MP4 は横1920×1080、30 fps、最大60秒、末尾45フレームは完成画。作品の縦横比を保ち余白を入れる。×1/2/4/8 再生・シーク、書出しの進捗・取消を備える。音楽リンクの再生音や周囲のマイク音を自動収録しない。
 
 Simulator は Debug 引数で専用ストア・固定時計・壁・照度・位置・人物マスク・共有先記録を注入する。Day/Night の画像、パッチ二面、音指令、獲得前後、動画のデコード結果を assert して xcresult に付ける。実写の壁、人物遮蔽、音・手応えの観察条件は[受入表](../verification/ACCEPTANCE_MATRIX.md)に従う。
+
+Street へ移る要求は WorkId と DROP シートを開く指定を持つ。要求は初期 Feed の範囲外も解決し、対象作品の読込が終わってから該当シートを表示する。仮想壁のドラッグは終点・解放を含む時刻順の入力列とし、同じ正方形に表示と入力を対応させる。

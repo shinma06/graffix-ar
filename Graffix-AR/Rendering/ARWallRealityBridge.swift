@@ -112,8 +112,9 @@ final class ARWallRealityBridge {
                                              lighting: computeLightingState(ambientLux: 500, sunElevationMdeg: 0))
     private let log = Logger(subsystem: "GraffixAR", category: "Wall Renderer")
 
-    init?(arView: ARView) {
-        guard let device = MTLCreateSystemDefaultDevice(), let renderer = try? PhotorealWallRenderer(device: device) else {
+    init?(arView: ARView, using supplied: PhotorealWallRenderer? = nil) {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let renderer = supplied ?? (try? PhotorealWallRenderer(device: device)) else {
             return nil
         }
         self.arView = arView
@@ -122,6 +123,19 @@ final class ARWallRealityBridge {
     }
 
     var showsPaint: Bool { !renderer.surface.visibleTiles.isEmpty }
+
+    func hide() {
+        anchor.removeFromParent()
+        placement = nil
+        output = nil
+    }
+
+    func displayArtwork(_ surface: StreetWallSurface, on frame: CanvasFrameF, light: LightingMixF?) {
+        appearance = surface.appearance
+        if let light { appearance.lighting = light }
+        do { try present(on: frame) }
+        catch { log.error("作品を壁に表示できませんでした: \(error.localizedDescription)") }
+    }
 
     func update(_ frame: FrameOutputF, engine: Engine) {
         guard arView?.window != nil, UIApplication.shared.applicationState == .active,
@@ -150,13 +164,12 @@ final class ARWallRealityBridge {
         }
     }
 
-    private func present() throws {
-        guard let arView, let view = renderer.surface.currentView else {
-            anchor.removeFromParent()
-            placement = nil
-            output = nil
+    private func present(on frame: CanvasFrameF? = nil) throws {
+        guard let arView, var view = renderer.surface.currentView else {
+            hide()
             return
         }
+        if let frame { view.frame = frame }
         if view != placement {
             let texture = try LowLevelTexture(descriptor: .init(pixelFormat: PhotorealWallRenderer.outputFormat,
                                                                 width: Int(view.widthPx), height: Int(view.heightPx),

@@ -14,6 +14,10 @@ protocol CanFeedbackOutput: AnyObject {
     func stop()
 }
 
+private extension CanFeedbackOutput {
+    func reset() { stop(); start() }
+}
+
 /// Both adapters receive the same core frame and mach clock deadline. The lead allows
 /// the audio callback to place an onset inside its buffer while Core Haptics schedules it.
 @MainActor
@@ -23,6 +27,8 @@ final class SensoryCoordinator {
     private let events: NotificationCenter
     private var observers = [NSObjectProtocol]()
     private var sessionObservers = [NotificationCenter.ObservationToken]()
+    enum Source { case ar, virtual }
+    private(set) var source: Source?
     private var visible = false
     private var foreground = true
     private var interrupted = false
@@ -55,8 +61,7 @@ final class SensoryCoordinator {
         })
         sessionObservers.append(events.addObserver(of: session, for: .resumptionRecommendation) { [weak self] message in
             guard let self else { return }
-            interrupted = false
-            if message.recommendation == .shouldResume { resumeIfAvailable() }
+            interruptionEnded(shouldResume: message.recommendation == .shouldResume)
         })
         observe(AVAudioSession.routeChangeNotification) { owner, raw in
             guard let raw,
@@ -79,6 +84,20 @@ final class SensoryCoordinator {
         })
     }
 
+    func activate(for source: Source, onReset: @escaping () -> Void) {
+        if self.source != source { deactivate() }
+        self.source = source
+        self.onReset = onReset
+        activate()
+    }
+
+    func deactivate(for source: Source) {
+        guard self.source == source else { return }
+        deactivate()
+        self.source = nil
+        onReset = nil
+    }
+
     func activate() {
         if !visible { lastFrame = nil }
         visible = true
@@ -89,6 +108,12 @@ final class SensoryCoordinator {
     func interruptionBegan() {
         interrupted = true
         suspend()
+    }
+
+    func interruptionEnded(shouldResume: Bool) {
+        interrupted = false
+        guard shouldResume else { return }
+        if isRunning && audioEnabled { audio.reset() } else { resumeIfAvailable() }
     }
 
     func deactivate() {

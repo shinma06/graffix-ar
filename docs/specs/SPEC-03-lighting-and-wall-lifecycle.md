@@ -21,6 +21,8 @@
 
 B は環境の推定値を非負 lux に量子化し、欠測時は直近の有効値、初回欠測は Dusk を使う。太陽高度を得られないときは `6000-floor((10000-min(lux,1000)*10)*12000/10000)` mdeg として環境光だけで連続させる。仮想壁は表の値を直接使う。GPU の光と被覆の合成順は [Wall Renderer](../architecture/ARCHITECTURE.md) に従う。
 
+作品スタジオ・サムネイル・書き出しの CPU 合成では、夜の局所街灯の最大係数を0.22とする。3 m、6 m、作品にフィットする構図のいずれでも未塗装面の輝度は昼、夕、夜の順に下がる。発光は被覆率・emissive・bloom・Plasma の脈動を掛けて合成し、UV は先に uv_bps で被覆を制御する。発光面と周辺のぼかしを壁照明とは独立に加え、昼の UV のある画素は下地と一致する。
+
 ## 鮮度・反応熱
 
 `age_hours=min(u32::MAX,now_ms.saturating_sub(created_at_ms)/3600000)`。`heat_bps=min(10000,50*heart_count+125*fire_count)`、`ttl_hours=168+floor(168*heat_bps/10000)`。`opacity_bps` は pinned_drop の場合10000、それ以外は `10000-floor(10000*min(age_hours,ttl_hours)/ttl_hours)`。積は u64。現在時刻が生成前なら age=0。残量0は通常の Street 表示から外すが Profile の作品と記録は保持する。カウント固定なら時間とともに鮮度は非増加、時刻固定なら各反応の増加に対して非減少。

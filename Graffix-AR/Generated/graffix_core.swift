@@ -9238,6 +9238,18 @@ public func previewFlareCone(cap: SprayCapF, distanceMm: UInt32, tiltMdeg: Int32
     )
 })
 }
+/**
+ * Number of drips from one stationary, full-flow sample on a fresh cell.
+ * The distance indicator previews the same cell update that emits the marks.
+ */
+public func previewFullFlowDrips(distanceMm: UInt32) -> UInt8  {
+    return try!  FfiConverterUInt8.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_graffix_core_fn_func_preview_full_flow_drips(
+        FfiConverterUInt32.lower(distanceMm),uniffiCallStatus
+    )
+})
+}
 public func supportedBrushPresets() -> [BrushPresetF]  {
     return try!  FfiConverterSequenceTypeBrushPresetF.lift(try! rustCall() {
         uniffiCallStatus in
@@ -9455,6 +9467,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.contractVersionMismatch
     }
     if (uniffi_graffix_core_checksum_func_preview_flare_cone() != 29873) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_graffix_core_checksum_func_preview_full_flow_drips() != 18394) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_graffix_core_checksum_func_supported_brush_presets() != 34369) {

@@ -15,6 +15,8 @@ private final class WallProbe: WallSurfaceSink, SensoryOutputSink {
     var replacements = 0
     var rejectNextDelta = false
     var stops = 0
+    var completedStrokes = 0
+    var surface: StreetWallSurface?
 
     func present(_ frame: FrameOutputF, replacingWith snapshot: CanvasSurfaceF?) throws {
         if snapshot == nil, rejectNextDelta {
@@ -30,6 +32,8 @@ private final class WallProbe: WallSurfaceSink, SensoryOutputSink {
             #expect(patch.colorRgba.count == Int(patch.width) * Int(patch.height) * 4)
             #expect(patch.colorRgba.count == patch.surfaceRgba.count)
         }
+        try surface?.present(frame, replacingWith: snapshot)
+        if self.frame?.strokeActive == true && !frame.strokeActive { completedStrokes += 1 }
         self.frame = frame
     }
     func present(_ replay: WallReplayFrameF, replacesSurface: Bool, material: WallMaterialF, lighting: LightingMixF) throws {
@@ -215,6 +219,159 @@ struct StreetExperienceTests {
         #expect(try await !reopened.openMusicLink(dropId: drop))
     }
 
+    @Test func realMetalCenterlinesStayContinuousForNineCapAndSpeedCombinations() async throws {
+        let session = VirtualStreetSession()
+        let sink = WallProbe()
+        let surface = try StreetWallSurface()
+        sink.surface = surface
+        let run = Task { try await session.run(surface: sink, sensory: sink) }
+        defer { session.stop(); run.cancel() }
+        try await until { sink.frame != nil }
+        let size = CGSize(width: 402, height: 402)
+        let rect = CGRect(origin: .zero, size: size)
+        let before = try surface.capture(size: size)
+        let bare = try #require(before.dataProvider?.data) as Data
+        var row = 0
+        for cap in [SprayCapF.nyFat, .skinny, .needle] {
+            session.can.cap = cap
+            for speed in [250, 700, 1500] {
+                session.shake(impulseBps: 10_000)
+                let y = 40 + row * 39
+                let start = ContinuousClock.now + .milliseconds(20)
+                let duration = 280.0 / Double(speed)
+                let count = Int(ceil(duration * 120))
+                for i in 0...count {
+                    let t = Double(i) / Double(count)
+                    session.aim(at: CGPoint(x: 60 + 280 * t, y: Double(y)), in: rect, time: start + .seconds(t * duration))
+                }
+                session.endAim(at: CGPoint(x: 340, y: y), in: rect, time: start + .seconds(duration))
+                row += 1
+                try await until { sink.completedStrokes == row }
+                let image = try surface.capture(size: size)
+                let painted = try #require(image.dataProvider?.data) as Data
+                let deltas = (65..<335).map { x in
+                    let i = y * image.bytesPerRow + x * 4
+                    return (0..<3).map { abs(Int(painted[i+$0]) - Int(bare[i+$0])) }.max() ?? 0
+                }
+                #expect(deltas.allSatisfy { $0 >= 1 }, "\(cap) \(speed) pt/s: \(deltas.filter { $0 == 0 }.count) empty centerline pixels")
+            }
+        }
+    }
+
+    @Test func rejectedTickKeepsTheLoopAliveAndUndoPublishes() async throws {
+        let session = VirtualStreetSession(), sink = WallProbe()
+        var errors = 0
+        let run = Task { try await session.run(surface: sink, sensory: sink) { _ in errors += 1 } }
+        defer { session.stop(); run.cancel() }
+        try await until { sink.frame != nil }
+        session.can.spraying = true
+        try await until { session.canUndo }
+        session.can.spraying = false
+        session.can.pressurePercent = .nan
+        try await until { errors == 1 }
+        #expect(session.isRunning)
+        try await session.edit(.undo)
+        session.can.pressurePercent = 100
+        try await until { session.canRedo && sink.frame?.view == nil }
+        #expect(errors == 1)
+        try await session.edit(.redo)
+        try await until { session.canUndo && sink.frame?.view != nil }
+    }
+
+    @Test func saveImmediatelyAfterLiftingIncludesTheLastTouch() async throws {
+        let id = UUID()
+        defer { removeSimulation(id) }
+        let store = try await simulation(id)
+        let session = VirtualStreetSession(), sink = WallProbe()
+        let run = Task { try await session.run(surface: sink, sensory: sink) }
+        defer { session.stop(); run.cancel() }
+        try await until { sink.frame != nil }
+        let rect = CGRect(x: 0, y: 0, width: 400, height: 400)
+        let start = ContinuousClock.now
+        session.aim(at: .init(x: 80, y: 200), in: rect, time: start)
+        session.endAim(at: .init(x: 320, y: 200), in: rect, time: start + .milliseconds(60))
+        let saved = try await session.save(title: "終点", to: store)
+        let work = try await store.savedWork(id: saved.id)
+        #expect(work.info().strokeCount == 1)
+        let complete = try work.wallReplayFrame(workId: saved.id, tMs: .max)
+        let view = try #require(complete.view)
+        #expect(view.minUM < -0.55 && view.minUM + view.widthM > 0.55)
+        #expect(sink.completedStrokes == 1)
+    }
+
+    @Test func rewardSlotsRestoreTheSameCanAndAStaleSourceCannotStopFeedback() async throws {
+        let ink = RewardF(id: 1, kind: .ink, title: "紫", finish: .uvNight, cap: .needle, color: .init(r: 120, g: 20, b: 250, a: 255))
+        let cap = RewardF(id: 34, kind: .cap, title: "平筆", finish: .gloss, cap: .calligraphy, color: .init(r: 4, g: 5, b: 6, a: 255))
+        let locker = LockerF(collectorId: "local", items: [ink, cap].map { LockerItemF(reward: $0, source: "sample", equipped: true) })
+        for order in [[cap, ink], [ink, cap]] {
+            let current = SprayStudio()
+            for reward in order { try await current.equip(reward) }
+            let reopened = SprayStudio()
+            try await reopened.restore(from: locker)
+            for studio in [current, reopened] {
+                #expect(studio.virtual.can.cap == cap.cap && studio.virtual.can.customColor == ink.color && studio.finish == ink.finish)
+                #expect(studio.sensory.feedback === studio.camera.model.feedback)
+            }
+        }
+        let audio = FeedbackProbe()
+        let shared = SensoryCoordinator(audio: audio, haptics: FeedbackProbe(), events: NotificationCenter())
+        var arResets = 0
+        shared.activate(for: .ar) { arResets += 1 }
+        shared.activate(for: .virtual) {}
+        shared.deactivate(for: .ar)
+        #expect(arResets == 1 && shared.isRunning && shared.source == .virtual)
+        shared.deactivate(for: .virtual)
+        #expect(!shared.isRunning)
+    }
+
+    @Test func streetTargetFindsDropBeyondFirstFeedPage() async throws {
+        let id = UUID()
+        defer { removeSimulation(id) }
+        let directory = URL.applicationSupportDirectory.appending(path: "StreetSimulation").appending(path: id.uuidString)
+        let repo = try StreetRepository(store: LocalStreetStore(directory: directory))
+        let target = CatalogWall.featuredWork
+        let bytes = try repo.showcaseCanvas(workId: target)
+        for i in 0..<101 {
+            let work = "a-local-\(i)"
+            try repo.registerDraft(workId: work, bytes: bytes)
+            try repo.publish(workId: work, spotId: nil)
+        }
+        let store = try await simulation(id)
+        #expect(!store.globalFeed.contains { $0.workId == target })
+        let nav = StreetNavigation()
+        nav.tab = .map
+        nav.streetTarget = StreetTarget(workId: target, openDropSheet: true)
+        #expect(nav.tab == .street)
+        let item = try await store.resolveFeedItem(target)
+        let gallery = StreetGallery()
+        try await gallery.load(item: item, store: store)
+        #expect(gallery.exhibit?.item.workId == target && gallery.exhibit?.drop != nil)
+    }
+
+    @Test func wallAlignmentSurvivesRelaunchByWorkAndRetryResetsOnRecovery() async throws {
+        let id = UUID()
+        defer { removeSimulation(id) }
+        let store = try await simulation(id)
+        let saved = StreetAlignment(horizontal: 0.125, vertical: -0.25, degrees: 90)
+        store.confirm(saved, for: "tokyo-piece")
+        let reopened = try await simulation(id)
+        #expect(reopened.alignment(for: "tokyo-piece") == saved)
+        #expect(reopened.alignment(for: "london-piece") == StreetAlignment())
+        let frame = CanvasFrameF(origin: .init(x: 1, y: 2, z: 3), axisU: .init(x: 1, y: 0, z: 0),
+                                 axisV: .init(x: 0, y: 1, z: 0), normal: .init(x: 0, y: 0, z: 1))
+        let result = saved.apply(to: frame)
+        #expect(result.origin == Vec3F(x: 1.125, y: 1.75, z: 3) && result.normal == frame.normal)
+        #expect(abs(result.axisU.y - 1) < 0.0001 && abs(result.axisV.x + 1) < 0.0001)
+        var retry = ARFrameRetry()
+        let firstFailure = retry.failed(at: 1)
+        #expect(firstFailure)
+        #expect(!retry.allows(1.04) && retry.allows(1.05))
+        let secondFailure = retry.failed(at: 1.05)
+        #expect(!secondFailure && !retry.allows(1.14))
+        retry = ARFrameRetry()
+        #expect(retry.allows(1.14))
+    }
+
     @Test func nearbyAndFeaturedSampleTheClockOncePerBatch() async throws {
         let id = UUID()
         defer { removeSimulation(id) }
@@ -322,11 +479,13 @@ struct StreetExperienceTests {
         var captures = 0
         let frame = UIColor.systemOrange
         let source = StreetCaptureService {
+            // 意図的に30 fpsの一枠より遅い取得にし、追いつき処理に新しい映像が届くことを検査する。
+            if captures > 0 { try await Task.sleep(for: .milliseconds(80)) }
             captures += 1
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             return try #require(UIGraphicsImageRenderer(size: CGSize(width: 540, height: 960), format: format).image { ctx in
-                (captures.isMultiple(of: 2) ? frame : UIColor.systemTeal).setFill()
+                (captures == 2 ? frame : UIColor.systemTeal).setFill()
                 ctx.fill(CGRect(x: 0, y: 0, width: 540, height: 960))
             }.cgImage)
         }
@@ -349,7 +508,7 @@ struct StreetExperienceTests {
             catch { recordingError = error; throw error }
         }
         defer { recording.cancel() }
-        try await until { captures >= 5 || recordingError != nil }
+        try await until(timeout: .seconds(60)) { captures >= 3 || recordingError != nil }
         if let recordingError { throw recordingError }
         source.reel.stop()
         let reel = try await recording.value
@@ -362,8 +521,16 @@ struct StreetExperienceTests {
         #expect(rate == 30)
         let duration = try await asset.load(.duration).seconds
         #expect(duration > 0 && duration <= 30)
-        let decoded = try await AVAssetImageGenerator(asset: asset).image(at: .zero).image
+        let decoder = AVAssetImageGenerator(asset: asset)
+        decoder.requestedTimeToleranceBefore = .zero
+        decoder.requestedTimeToleranceAfter = .zero
+        let decoded = try await decoder.image(at: .zero).image
         #expect(decoded.width == 1080 && decoded.height == 1920)
+        let end = CMTimeSubtract(try await asset.load(.duration), CMTime(value: 1, timescale: 30))
+        let final = try await decoder.image(at: end).image
+        let firstColor = try pixel(decoded, at: CGPoint(x: 540, y: 960))
+        let lastColor = try pixel(final, at: CGPoint(x: 540, y: 960))
+        #expect(firstColor[0] > firstColor[2] && lastColor[2] > lastColor[0])
         Attachment.record(Array(try Data(contentsOf: reel.url)), named: "street-reel.mp4")
         #expect(try await asset.loadTracks(withMediaType: .audio).isEmpty)
         let cancelled = Task { try await source.recordReel() }
@@ -374,6 +541,38 @@ struct StreetExperienceTests {
         try reel.discard()
         #expect(!FileManager.default.fileExists(atPath: reel.url.path))
         #expect(FileManager.default.fileExists(atPath: photo.url.path))
+    }
+
+    @Test func previewCreditsPreserveOriginalReelAndItsEncoding() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = try #require(UIGraphicsImageRenderer(size: CGSize(width: 54, height: 96), format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 54, height: 96))
+        }.cgImage)
+        var frames = 0
+        let source = StreetCaptureService { frames += 1; return image }
+        let recording = Task { try await source.recordReel() }
+        defer { recording.cancel() }
+        try await until { frames >= 3 }
+        source.reel.stop()
+        let raw = try await recording.value
+        defer { try? raw.discard() }
+        let bare = try await StreetCaptureService.credit(raw: raw, with: nil)
+        #expect(bare.id == raw.id)
+        let rendered = try await StreetCaptureService.credit(raw: raw, with: .init(creator: "作者", track: "曲名", includesTrack: false))
+        defer { try? rendered.discard() }
+        let asset = AVURLAsset(url: rendered.url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let description = try #require(try await track.load(.formatDescriptions).first)
+        #expect(CMFormatDescriptionGetMediaSubType(description) == kCMVideoCodecType_H264)
+        #expect(try await track.load(.naturalSize) == CGSize(width: 1080, height: 1920))
+        #expect(try await track.load(.nominalFrameRate) == 30)
+        let before = try await AVAssetImageGenerator(asset: AVURLAsset(url: raw.url)).image(at: .zero).image
+        let after = try await AVAssetImageGenerator(asset: asset).image(at: .zero).image
+        let mark = CGPoint(x: 38, y: 48)
+        #expect(try pixel(before, at: mark).min()! > 200)
+        #expect(try pixel(after, at: mark).max()! < 80)
     }
 
     @Test func reelStopsAtThirtySeconds() async throws {

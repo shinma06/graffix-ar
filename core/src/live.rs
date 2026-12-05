@@ -18,7 +18,7 @@ pub const CPU_LIMIT: usize = 128 << 20;
 const MAX_TILES: usize = 1024;
 const DRY_TILES: usize = 128;
 // Four pixel arrays plus tile indices, allocator headers and dirty rectangles.
-const TILE_STORAGE: usize = PIXELS * (4 + 4 + 1 + 4) + 512;
+const TILE_STORAGE: usize = PIXELS * (8 + 4 + 1 + 4) + 512;
 const PATCH_STORAGE: usize = PIXELS * 8 + 128;
 pub(crate) type Key = (LayerId, u32, u32);
 pub(crate) type Regions = BTreeMap<Key, DirtyRect>;
@@ -28,7 +28,7 @@ type Tiles = BTreeMap<Key, Tile>;
 
 #[derive(Clone)]
 struct Tile {
-    color: Box<[[u8; 4]]>,
+    color: Box<[[u16; 4]]>,
     surface: Box<[[u8; 4]]>,
     initial: Box<[u8]>,
     painted: Box<[u32]>,
@@ -56,10 +56,10 @@ impl Tile {
         publish_ms: u32,
     ) {
         let next = raster::over(self.color[i], paint, alpha);
-        if next[3] == 0 {
+        self.color[i] = next;
+        if raster::rgba8(next)[3] == 0 {
             return;
         }
-        self.color[i] = next;
         let wet = spray_wetness(self.initial[i], self.painted[i], at).max((255. * alpha) as u8);
         self.initial[i] = wet;
         self.painted[i] = at;
@@ -122,8 +122,11 @@ fn difference(key: Key, view: View, a: Option<&Tile>, b: Option<&Tile>) -> Optio
     for y in 0..full.height {
         for x in 0..full.width {
             let i = (y * SIDE + x) as usize;
-            let pixel =
-                |t: Option<&Tile>| t.map_or(([0; 4], [0; 4]), |t| (t.color[i], t.surface[i]));
+            let pixel = |t: Option<&Tile>| {
+                t.map_or(([0; 4], [0; 4]), |t| {
+                    (raster::rgba8(t.color[i]), t.surface[i])
+                })
+            };
             if pixel(a) != pixel(b) {
                 left = left.min(x);
                 top = top.min(y);
@@ -149,7 +152,11 @@ fn patch(key: Key, tile: Option<&Tile>, rect: DirtyRect, revision: u64) -> Dirty
         for y in rect.y..rect.y + rect.height {
             let start = ((y % SIDE) * SIDE + rect.x % SIDE) as usize;
             let range = start..start + rect.width as usize;
-            color_rgba.extend_from_slice(tile.color[range.clone()].as_flattened());
+            color_rgba.extend(
+                tile.color[range.clone()]
+                    .iter()
+                    .flat_map(|&p| raster::rgba8(p)),
+            );
             surface_rgba.extend_from_slice(tile.surface[range].as_flattened());
         }
     } else {
@@ -252,7 +259,7 @@ impl<'a> Staging<'a> {
         let paint = Paint::from(stroke.color);
         raster::visit_mark(view, m, |x, y, alpha| {
             let k = (layer.id, y / SIDE, x / SIDE);
-            if (alpha * 255.).round() == 0.
+            if (alpha * 65535.).round() == 0.
                 && !self.changed.contains_key(&k)
                 && (self.rebuild || !self.old.contains_key(&k))
             {
@@ -523,12 +530,13 @@ impl LiveRaster {
         let (x, y) = (x as u32, y as u32);
         let t = self.tiles.get(&(layer, y / SIDE, x / SIDE))?;
         let i = ((y % SIDE) * SIDE + x % SIDE) as usize;
-        if t.color[i][3] == 0 {
+        let color = raster::rgba8(t.color[i]);
+        if color[3] == 0 {
             return None;
         }
         let mut surface = t.surface[i];
         surface[0] = spray_wetness(t.initial[i], t.painted[i], now);
-        Some((t.color[i], surface))
+        Some((color, surface))
     }
     pub fn wall_view(&self, frame: CanvasFrameF) -> Option<WallViewF> {
         self.view.map(|v| WallViewF {
@@ -578,7 +586,7 @@ impl LiveRaster {
                 let rect = DirtyRect::whole(k, v);
                 for y in 0..rect.height {
                     for x in 0..rect.width {
-                        let p = t.color[(y * SIDE + x) as usize];
+                        let p = raster::rgba8(t.color[(y * SIDE + x) as usize]);
                         let a = u16::from(p[3]);
                         let i = (((rect.y + y) * v.width + rect.x + x) * 4) as usize;
                         for c in 0..4 {
@@ -652,7 +660,7 @@ mod tests {
         };
         for x in [0, 8] {
             let mut t = Tile::default();
-            t.color[0] = [8, 4, 2, 8];
+            t.color[0] = [32, 16, 8, 32].map(|v| v * 257);
             t.surface[0] = [5, 0, 0, 0];
             t.initial[0] = 5;
             t.wet = true;
@@ -673,7 +681,7 @@ mod tests {
         assert_eq!(dry.len(), 2);
         for p in dry {
             assert_eq!((p.width, p.height), (1, 1));
-            assert_eq!(p.color_rgba, [8, 4, 2, 8]);
+            assert_eq!(p.color_rgba, [32, 16, 8, 32]);
             assert_eq!(p.surface_rgba, [0; 4]);
         }
         doc.canvas_ms = 200;
@@ -697,7 +705,7 @@ mod tests {
         };
         assert_eq!(live.view.unwrap().width, 2048);
         let mut wet = Tile::default();
-        wet.color.fill([8, 4, 2, 255]);
+        wet.color.fill([8, 4, 2, 255].map(|v| v * 257));
         wet.initial.fill(255);
         wet.surface.fill([255, 0, 0, 0]);
         wet.wet = true;
