@@ -63,7 +63,7 @@ private actor StreetVideoWriter {
                                           bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue)
             else { throw StreetCaptureError.unavailableFrame }
             let bounds = CGRect(origin: .zero, size: size)
-            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            context.setFillColor(StreetTheme.reelMatte)
             context.fill(bounds)
             let scale = min(size.width / CGFloat(image.width), size.height / CGFloat(image.height))
             let width = CGFloat(image.width) * scale, height = CGFloat(image.height) * scale

@@ -109,11 +109,21 @@ def swift_parts(source):
 NETWORK_API = re.compile(
     r"\b(?:URLSession\w*|NSURLSession\w*|NSURLConnection|CFNetwork|CFHTTPStream\w*|"
     r"NWConnection\w*|nw_connection_\w+|FoundationNetworking|AppTrackingTransparency|"
-    r"ATTrackingManager|ASIdentifierManager)\b"
+    r"ATTrackingManager|ASIdentifierManager|AsyncImage|NWListener|NWBrowser|NWPathMonitor|"
+    r"WKWebView|SFSafariViewController|URLRequest|MCSession|CKContainer|NSUbiquitousKeyValueStore|"
+    r"AdSupport|SKAdNetwork|CFSocket\w*)\b|\bimport\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?`?Network\b|"
+    r"\bDarwin\s*\.\s*(?:connect|bind|listen|accept|sendto|recvfrom)\b|\b(?:socket|socketpair)\s*\("
 )
-RAW_COLOR = re.compile(r"\b(?:UI)?Color\s*(?:\.\s*init\s*)?\(\s*(?:\.\w+\s*,\s*)?(?:red|hue|rgb)\s*:")
+COLOR_TYPE = r"\b(?:SwiftUI\.|UIKit\.|CoreGraphics\.)?(?:UI|CG)?Color"
+RAW_COLOR = re.compile(
+    rf"#colorLiteral\s*\(|(?:{COLOR_TYPE}\s*(?:\.\s*init\s*)?|:\s*{COLOR_TYPE}\s*=\s*\.\s*init\s*)\(\s*"
+    r"(?:\.\w+\s*,\s*)?(?:red|hue|rgb|white|srgbRed|displayP3Red|gray)\s*:|"
+    rf"{COLOR_TYPE}\s*\.\s*(?:red|orange|yellow|green|mint|teal|cyan|blue|indigo|purple|pink|brown|gray|white|black)\b"
+)
 DEBUG_FIXTURE = re.compile(r"\b(?:ShareReceipt|openSimulation|UITestWorkFixtures|GraffixStreetUITest|"
-                           r"GraffixUITestSeedWorks|isSimulation|teleport|StreetSimulation|GRAFFIX_SIMULATION|GRAFFIX_UITEST_WORKS)\b")
+                           r"GraffixUITestSeedWorks|isSimulation|teleport|StreetSimulation|StreetSimulationPanel|"
+                           r"UITestClock|GRAFFIX_SIMULATION|GRAFFIX_UITEST_WORKS)\b")
+PROCESS_INPUT = re.compile(r"\bProcessInfo`?\s*\.\s*`?processInfo`?\s*\.\s*`?(?:arguments|environment)\b")
 
 
 def release_condition(expr):
@@ -152,6 +162,7 @@ def app_swift_errors(name, code, with_literals):
     # build could still reach a later #elseif/#else. Keep launch keys in strings.
     stack = []
     reachable = True
+    release_code = []
     for line, (source, literals) in enumerate(zip(code.split("\n"), with_literals.split("\n")), 1):
         directive = re.match(r"\s*#(if|elseif|else|endif)\b(.*)", source)
         if directive:
@@ -174,6 +185,10 @@ def app_swift_errors(name, code, with_literals):
                 reachable = parent
         if reachable and DEBUG_FIXTURE.search(literals):
             yield f"{name}:{line}: isolate simulation fixtures with DEBUG"
+        release_code.append(source if reachable and not directive else "")
+    code = "\n".join(release_code)
+    for match in PROCESS_INPUT.finditer(code):
+        yield f"{name}:{code.count(chr(10), 0, match.start()) + 1}: isolate simulation inputs with DEBUG"
 
 
 def swift_errors(path, root):
@@ -338,6 +353,55 @@ def cargo_config_errors(root):
                 yield f"{path.relative_to(root)}: source and patch overrides are forbidden"
 
 
+def core_dependency_errors(manifest):
+    allowed = {"graffix-verified", "serde", "serde_json", "uniffi"}
+    direct = manifest.get("dependencies", {})
+    for name in sorted(allowed - direct.keys()):
+        yield f"core/Cargo.toml: missing production dependency {name}"
+    tables = [direct, *(target.get("dependencies", {}) for target in manifest.get("target", {}).values())]
+    for table in tables:
+        for name, spec in table.items():
+            if isinstance(spec, dict) and spec.get("workspace"):
+                spec = manifest.get("workspace", {}).get("dependencies", {}).get(name, {})
+            detail = spec if isinstance(spec, dict) else {}
+            if name not in allowed or detail.get("package", name) != name:
+                yield f"core/Cargo.toml: unexpected production dependency {name} ({detail.get('package', name)})"
+            elif name == "graffix-verified" and detail.get("path") != "crates/graffix-verified":
+                yield "core/Cargo.toml: production dependency graffix-verified must use the workspace kernel"
+            elif name != "graffix-verified" and {"git", "path", "registry"} & detail.keys():
+                yield f"core/Cargo.toml: production dependency {name} must use crates.io"
+
+
+def rust_network_errors(root, pdd):
+    for directory in (root / "core/src", root / "core/crates/graffix-verified/src"):
+        modules = {path.relative_to(directory).as_posix(): pdd.strip_test_items(pdd.tokenize(path.read_text()))
+                   for path in directory.rglob("*.rs")}
+        if not modules:
+            continue
+        _, test_only = pdd.module_files(modules)
+        for module in sorted(modules.keys() - test_only):
+            path = directory / module
+            tokens = modules[module][0]
+            words = pdd.norm_texts(tokens)
+            aliases = {"std"} | {words[i+2] for i in range(len(words)-2) if words[i:i+2] == ["std", "as"]}
+            for i, word in enumerate(words[:-2]):
+                if word not in aliases or words[i+1] != "::":
+                    continue
+                j = i + 2
+                if words[j] == "{":
+                    # Only root imports count in use std::{io::{self, Read}, net as network}.
+                    end = pdd.match_close(tokens, j, len(tokens))
+                    j += 1
+                    while j < end:
+                        if words[j] == "net" and words[j-1] in {"{", ","}:
+                            break
+                        if words[j] == "{":
+                            j = pdd.match_close(tokens, j, end)
+                        j += 1
+                if words[j] == "net":
+                    yield f"{path.relative_to(root)}:{tokens[j].line}: std::net in production Rust"
+
+
 def privacy_errors(root):
     path = root / "Graffix-AR/PrivacyInfo.xcprivacy"
     try:
@@ -384,9 +448,11 @@ def check():
     # Run the verified source outside the module search path, without writing a bytecode cache.
     pdd = SimpleNamespace(**runpy.run_path(str(ROOT / "scripts/pdd/pdd-check.py")))
     yield from proof_coverage(pdd)
+    yield from rust_network_errors(ROOT, pdd)
     if not pdd.has_forbid_unsafe(pdd.tokenize((KERNEL / "src/lib.rs").read_text())):
         yield "graffix-verified/src/lib.rs requires #![forbid(unsafe_code)]"
     manifest = tomllib.loads((ROOT / "core/Cargo.toml").read_text())
+    yield from core_dependency_errors(manifest)
     if {"patch", "replace"} & manifest.keys():
         yield "core/Cargo.toml: patch and replace sections are forbidden"
         return
@@ -416,7 +482,8 @@ def check():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         tests = runpy.run_path(str(ROOT / "scripts/test-architecture.py"))
-        tests["run"](publication_errors, kit_errors, cargo_config_errors, privacy_errors, notice_errors, KERNEL_ENTRIES, ROOT)
+        tests["run"](publication_errors, kit_errors, cargo_config_errors, core_dependency_errors, rust_network_errors,
+                     privacy_errors, notice_errors, KERNEL_ENTRIES, ROOT)
     elif sys.argv[1:]:
         sys.exit("usage: check-architecture.py [--self-test]")
     else:

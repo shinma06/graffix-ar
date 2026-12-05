@@ -107,7 +107,7 @@ rustup toolchain install nightly-2026-11-24 --profile minimal --component miri,r
 python3 scripts/ci-timeout.py 900 bash scripts/check-miri.sh
 ```
 
-**Simulator の全件実行**では iPhone 17 Pro、iPhone SE（第3世代）それぞれで単体59件＋UI 12件、計71件を実行します。手順1の後、以下を Bash で実行してください。既存の CI は 17 Pro で71件、SE で Street・Spray・最大文字サイズを扱う UI 3件を実行します。[Xcode CI](.github/workflows/ci.yml)
+**Simulator の全件実行**では iPhone 17 Pro と iPhone SE（第3世代）の各機種で単体70件（引数展開後75ケース）と UI 12件、計82件を実行します。Xcode CI も両機種で全件を実行し、署名なしの実機用 Release 配布物を検査します。単体テストは Wall Renderer の3素材×3照明の基準画像、湿潤タイルの転送上限と乾燥後の転送停止を含みます。手順1の後、以下を Bash で実行してください。[Xcode CI](.github/workflows/ci.yml)・[測定条件と合格基準](docs/verification/ACCEPTANCE_MATRIX.md)
 
 ```bash
 set -e

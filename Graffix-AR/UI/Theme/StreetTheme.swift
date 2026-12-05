@@ -12,6 +12,10 @@ enum StreetTheme {
     static let amber = Color(rgb: 0xFFCB65)
     static let magenta = Color(rgb: 0xFF82C2)
     static let emerald = Color(rgb: 0x63EAAF)
+    static let creditBrand = cyan.resolve(in: .init()).cgColor
+    static let creditBackground = asphalt.opacity(0.94).resolve(in: .init()).cgColor
+    static let creditText = CGColor(gray: 0.96, alpha: 1)
+    static let reelMatte = CGColor(gray: 0, alpha: 1)
     static let hairline = chrome.opacity(0.44)
     static let display = Font.system(.largeTitle, design: .default, weight: .black).width(.condensed).italic()
     static let telemetry = Font.system(.caption, design: .monospaced, weight: .semibold)

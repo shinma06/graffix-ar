@@ -272,6 +272,7 @@ struct Collection {
     pending_persist: bool,
     replacement_failed: bool,
     replayed_receipt: bool,
+    rejected_with_equipment: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -280,6 +281,7 @@ enum CollectAction {
     Claim(usize, bool),
     SetFull(bool),
     Load(usize),
+    EquipUnowned(usize),
     Persist,
 }
 
@@ -372,6 +374,7 @@ impl Model for CollectionModel {
             committed: None,
             pending_persist: false,
             replacement_failed: false,
+            rejected_with_equipment: false,
         }]
     }
 
@@ -390,7 +393,9 @@ impl Model for CollectionModel {
                 CollectAction::Claim(i, true),
                 CollectAction::Claim(i, false),
             ]);
-            if !s.pending_persist && owned {
+            if !owned {
+                out.push(CollectAction::EquipUnowned(i));
+            } else if !s.pending_persist {
                 out.push(CollectAction::Load(i));
             }
         }
@@ -436,6 +441,13 @@ impl Model for CollectionModel {
                 }
             }
             CollectAction::SetFull(full) => s.full = full,
+            CollectAction::EquipUnowned(i) => {
+                let reward = self.editions[i].drop.reward.id;
+                let result = s.disk.transaction(|repo| repo.equip(collector(), reward));
+                assert_eq!(result.unwrap_err(), CoreError::NotEntitled);
+                assert_eq!(s.disk, last.disk, "rejection changed the durable locker");
+                s.rejected_with_equipment |= s.committed.is_some();
+            }
             CollectAction::Load(i) => {
                 if s.finishes[i] || self.editions[i].can_add[usize::from(s.full)] {
                     if !s.finishes[i] {
@@ -495,6 +507,10 @@ impl Model for CollectionModel {
                         .map(|i| u64::from(m.editions[i].drop.reward.id.get()));
                     equipped == expected && (s.pending_persist || s.can == s.committed)
                 },
+            ),
+            Property::<Self>::sometimes(
+                "an unowned reward is rejected while another ink is equipped",
+                |_, s| s.rejected_with_equipment,
             ),
             Property::<Self>::sometimes(
                 "failed replacement preserves a previously equipped ink",
