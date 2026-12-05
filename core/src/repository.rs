@@ -203,6 +203,29 @@ struct Store {
     reactions: BTreeMap<WorkId, BTreeSet<(CollectorId, ReactionKind)>>,
     drafts: BTreeMap<WorkId, Draft>,
 }
+/// Authorize the target before touching the persistent store.
+struct DeleteDraft<'a>(&'a WorkId);
+
+impl<'a> DeleteDraft<'a> {
+    fn new(id: &'a WorkId, showcase: bool) -> Result<Self, CoreError> {
+        if showcase {
+            Err(CoreError::InvalidInput)
+        } else {
+            Ok(Self(id))
+        }
+    }
+
+    fn apply(
+        &self,
+        remove_draft: impl FnOnce(&WorkId) -> bool,
+        remove_reactions: impl FnOnce(&WorkId) -> bool,
+    ) -> bool {
+        let draft = remove_draft(self.0);
+        let reactions = remove_reactions(self.0);
+        draft || reactions
+    }
+}
+
 impl Store {
     fn observe(&mut self, now: u64) -> u64 {
         self.last_observed_ms = self.last_observed_ms.max(now);
@@ -774,14 +797,63 @@ impl StreetRepository {
     }
 
     pub fn delete_draft(&self, work_id: WorkId) -> Result<(), CoreError> {
-        if self.piece(&work_id).is_some() {
-            return Err(CoreError::InvalidInput);
-        }
+        let delete = DeleteDraft::new(&work_id, self.piece(&work_id).is_some())?;
         self.transact_if_changed(|s| {
-            let draft = s.drafts.remove(&work_id);
-            let reactions = s.reactions.remove(&work_id);
-            Ok(((), draft.is_some() || reactions.is_some()))
+            Ok((
+                (),
+                delete.apply(
+                    |id| s.drafts.remove(id).is_some(),
+                    |id| s.reactions.remove(id).is_some(),
+                ),
+            ))
         })
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn observed_time_never_rolls_back() {
+        let before = kani::any();
+        let mut store = Store {
+            last_observed_ms: before,
+            ..Store::default()
+        };
+        let now = kani::any();
+        let high = store.observe(now);
+        assert!(high >= before && high >= now && store.last_observed_ms == high);
+        assert_eq!(store.observe(before), high);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(16)]
+    fn deletion_is_idempotent_and_rejects_showcase() {
+        let id = WorkId::try_from("a".to_owned()).unwrap();
+        let (mut draft, mut reacted, showcase): (bool, bool, bool) = kani::any();
+        let existed = draft || reacted;
+        match DeleteDraft::new(&id, showcase) {
+            Ok(delete) => {
+                assert!(!showcase);
+                let mut apply = || {
+                    delete.apply(
+                        |target| {
+                            assert_eq!(target, &id);
+                            std::mem::take(&mut draft)
+                        },
+                        |target| {
+                            assert_eq!(target, &id);
+                            std::mem::take(&mut reacted)
+                        },
+                    )
+                };
+                assert_eq!(apply(), existed);
+                assert!(!apply());
+                assert!(!draft && !reacted);
+            }
+            Err(e) => assert!(showcase && e == CoreError::InvalidInput),
+        }
     }
 }
 
