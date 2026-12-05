@@ -112,6 +112,7 @@ struct StreetScreen: View {
                     Image(systemName: "chevron.down").font(.caption2.bold())
                 }
             }.buttonStyle(StreetControlStyle()).accessibilityLabel("展示する作品を選択")
+                .accessibilityValue(item?.workId ?? "")
                 .accessibilityIdentifier("street.pieces")
         }
     }
@@ -190,7 +191,7 @@ struct StreetScreen: View {
                     HStack { music(drop); Spacer(); claim }
                     VStack(alignment: .leading) { music(drop); claim }
                 }
-                DropCountdown(store: store, drop: drop, decision: gallery.piece?.dropStatus)
+                DropCountdown(store: store, drop: drop, decision: gallery.piece?.windowStatus)
             }
         }
         .padding(.horizontal, 18).padding(.vertical, 12)
@@ -218,7 +219,7 @@ struct StreetScreen: View {
 
     private var claim: some View {
         Button { sheet = .drop } label: {
-            Label(gallery.piece?.dropStatus?.live == true ? "LIVE DROP" : "WALL DROP", systemImage: "shippingbox.fill")
+            Label(gallery.piece?.windowStatus?.live == true ? "LIVE DROP" : "WALL DROP", systemImage: "shippingbox.fill")
                 .font(StreetTheme.telemetry)
         }.buttonStyle(StreetControlStyle(tint: StreetTheme.magenta)).accessibilityIdentifier("street.claimDrop")
     }
@@ -337,7 +338,7 @@ struct StreetScreen: View {
                     Text(drop.trackTitle).font(.title.bold())
                     Text(drop.musicCreator).font(.headline)
                     if let link = drop.musicLink {
-                        Button("確認済みの曲を \(Self.service(link.kind)) で開く") {
+                        Button("確認済みの曲を \(link.service.name) で開く") {
                             Task {
                                 do {
                                     guard try await store.openMusicLink(dropId: drop.id) else { throw URLError(.cannotLoadFromNetwork) }
@@ -371,9 +372,7 @@ struct StreetScreen: View {
         }
     }
 
-    private static func service(_ kind: UInt8) -> String {
-        switch kind { case 17: "Apple Music"; case 18: "Spotify"; case 19: "SoundCloud"; default: "音楽サービス" }
-    }
+
 }
 
 private struct CameraLockControl: View {

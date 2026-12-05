@@ -32,7 +32,12 @@ extension Color {
 struct StreetControlStyle: ButtonStyle {
     var tint = StreetTheme.chrome
     var filled = false
+    @Environment(\.isEnabled) private var enabled
 
+    init(tint: Color = StreetTheme.chrome, filled: Bool = false) {
+        self.tint = tint
+        self.filled = filled
+    }
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
@@ -41,7 +46,7 @@ struct StreetControlStyle: ButtonStyle {
             .foregroundStyle(filled ? StreetTheme.asphalt : tint)
             .background(filled ? tint : StreetTheme.asphalt, in: Capsule())
             .overlay { Capsule().strokeBorder(filled ? tint : StreetTheme.hairline, lineWidth: 1) }
-            .opacity(configuration.isPressed ? 0.72 : 1)
+            .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.55)
             .contentShape(Capsule())
     }
 }
@@ -105,36 +110,6 @@ extension SceneLightingF {
 
 extension WallMaterialF {
     var key: String { String(describing: self).lowercased() }
-}
-
-extension FinishF {
-    var label: String {
-        switch self {
-        case .matte: "マット"
-        case .chrome: "クローム"
-        case .gloss: "グロス"
-        case .neonLuminous: "夜光ネオン"
-        case .uvNight: "夜限定 UV"
-        case .plasma: "プラズマ"
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .matte: "circle.fill"
-        case .chrome: "circle.lefthalf.filled"
-        case .gloss: "drop.fill"
-        case .neonLuminous: "sun.max.fill"
-        case .uvNight: "moon.stars.fill"
-        case .plasma: "waveform"
-        }
-    }
-}
-
-extension RoleF {
-    var label: String {
-        switch self { case .base: "下地"; case .fill: "塗り"; case .outline: "輪郭"
-        case .highlight: "ハイライト"; case .tag: "タグ"; case .accent: "アクセント" }
-    }
 }
 
 struct StreetWallStyle: Equatable {
@@ -202,6 +177,32 @@ extension Error {
         case .CapacityReached: return "描画の上限に達しました。層を整理するか、一筆取り消してください。"
         case .Conflict: return "作品の状態が変わりました。もう一度操作してください。"
         case .NotEntitled: return "この道具は未獲得です。WALL DROP の開催情報を確認してください。"
+        }
+    }
+}
+
+struct DropCountdown: View {
+    let store: StreetAppStore
+    let drop: WallDropF
+    let decision: ClaimDecisionF?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { _ in
+            let end = Date(timeIntervalSince1970: Double(drop.endMs) / 1000)
+            let start = Date(timeIntervalSince1970: Double(drop.startMs) / 1000)
+            let now = Date(timeIntervalSince1970: Double(store.nowMs()) / 1000)
+            VStack(alignment: .leading, spacing: 3) {
+                Label(decision?.live == true ? "LIVE DROP" : decision?.label ?? "開催状況を確認中",
+                      systemImage: decision?.live == true ? "bolt.fill" : "calendar")
+                    .font(.subheadline.bold()).foregroundStyle(StreetTheme.magenta)
+                Text(start.formatted(date: .abbreviated, time: .shortened) + " – " + end.formatted(date: .abbreviated, time: .shortened))
+                if decision?.live == true && now < end {
+                    Text("残り " + Duration.seconds(end.timeIntervalSince(now)).formatted(.units(
+                        allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2)))
+                }
+            }
+            .font(StreetTheme.telemetry)
+            .accessibilityElement(children: .combine)
         }
     }
 }

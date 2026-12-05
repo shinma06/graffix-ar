@@ -23,6 +23,8 @@ struct StreetPiece: Sendable {
     let spot: SpotF?
     let freshness: WallFreshnessF
     let dropStatus: ClaimDecisionF?
+    let windowStatus: ClaimDecisionF?
+    let observedAtMs: UInt64
 }
 
 struct StreetSpotDetail {
@@ -34,6 +36,9 @@ struct StreetSpotDetail {
 private struct StreetFeed: Sendable {
     var items: [FeedItemF] = []
     var next: WorkId?
+    var followingTail: [FeedItemF] = []
+    var tailCreators: Set<CreatorId>?
+    var contentRevision: UInt64 = 0
     var revision: UInt64 = 0
 }
 
@@ -41,6 +46,32 @@ private struct PieceReference: Sendable {
     let id: WorkId
     let spot: SpotF?
     let dropId: DropId?
+}
+
+private actor StreetThumbnails {
+    private let images = NSCache<NSString, UIImage>()
+    private var pending: [WorkId: Task<UIImage, any Error>] = [:]
+
+    init() {
+        images.countLimit = 48
+        images.totalCostLimit = 24 * 1024 * 1024
+    }
+
+    func image(for id: WorkId, load: @escaping @Sendable () async throws -> SavedWork) async throws -> UIImage {
+        if let cached = images.object(forKey: id as NSString) { return cached }
+        if let task = pending[id] { return try await task.value }
+        let task = Task {
+            let work = try await load()
+            let raster = try work.renderScene(scene: .init(lighting: .dusk, material: CatalogWall.resolve(id).material, wallColor: nil),
+                                              framing: .fitWork, width: 480, height: 270)
+            guard let image = UIImage(raster: raster) else { throw CoreError.InvalidInput }
+            images.setObject(image, forKey: id as NSString, cost: raster.rgba.count)
+            return image
+        }
+        pending[id] = task
+        defer { pending[id] = nil }
+        return try await task.value
+    }
 }
 
 private actor StreetCatalog {
@@ -52,7 +83,7 @@ private actor StreetCatalog {
         let expires: ContinuousClock.Instant
     }
     private var freshness: [WorkId: Cached<WallFreshnessF>] = [:]
-    private var decisions: [DropId: Cached<ClaimDecisionF>] = [:]
+    private var decisions: [DropId: Cached<(personal: ClaimDecisionF, window: ClaimDecisionF)>] = [:]
     private var hadLocation = false
     private var feed = StreetFeed()
 
@@ -73,13 +104,14 @@ private actor StreetCatalog {
         try piece(ref, fix: fix, now: nowMs(), instant: .now)
     }
 
-    func visiblePieces(_ refs: [PieceReference], limit: Int, fix: LocationFixF?) throws -> [StreetPiece] {
+    func pieces(_ refs: [PieceReference], limit: Int, includingFaded: Bool = false, fix: LocationFixF?) throws -> [StreetPiece] {
         let now = nowMs(), instant = ContinuousClock.now
         var result: [StreetPiece] = []
         for ref in refs {
+            try Task.checkCancellation()
             guard result.count < limit else { break }
             let wall = try piece(ref, fix: fix, now: now, instant: instant)
-            if wall.freshness.opacityBps > 0 { result.append(wall) }
+            if includingFaded || wall.freshness.opacityBps > 0 { result.append(wall) }
         }
         return result
     }
@@ -101,10 +133,16 @@ private actor StreetCatalog {
         let decision = try ref.dropId.map { drop in
             if let hit = decisions[drop], instant < hit.expires { return hit.value }
             let value = try repository.dropStatus(dropId: drop, collectorId: collector, nowMs: now, fix: fix)
-            decisions[drop] = Cached(value: value, expires: instant + .seconds(2))
-            return value
+            // 所持済み判定は会期より優先される。公開ビーコンは収集しない閲覧者で同じ時刻を照会する。
+            let window = value == .alreadyClaimed
+                ? try repository.dropStatus(dropId: drop, collectorId: "catalog-viewer", nowMs: now, fix: nil)
+                : value
+            let result = (personal: value, window: window)
+            decisions[drop] = Cached(value: result, expires: instant + .seconds(2))
+            return result
         }
-        return StreetPiece(workId: id, spot: ref.spot, freshness: state, dropStatus: decision)
+        return StreetPiece(workId: id, spot: ref.spot, freshness: state,
+                           dropStatus: decision?.personal, windowStatus: decision?.window, observedAtMs: now)
     }
 
     func claim(_ id: DropId, fix: LocationFixF?) throws -> ClaimReceiptF {
@@ -118,6 +156,25 @@ private actor StreetCatalog {
         let page = try repository.feedForCollector(after: cursor, limit: 100, collectorId: collector)
         if cursor == nil { feed.items = page.items } else { feed.items += page.items }
         feed.next = page.next
+        feed.followingTail = []
+        feed.tailCreators = nil
+        feed.contentRevision += 1
+        feed.revision += 1
+        return feed
+    }
+
+    func following(_ creators: Set<CreatorId>) throws -> StreetFeed {
+        guard feed.tailCreators != creators else { return feed }
+        var matches: [FeedItemF] = []
+        var cursor = feed.next
+        while let after = cursor, !creators.isEmpty {
+            try Task.checkCancellation()
+            let page = try repository.feedForCollector(after: after, limit: 100, collectorId: collector)
+            matches += page.items.filter { creators.contains($0.creatorId) }
+            cursor = page.next
+        }
+        feed.followingTail = matches
+        feed.tailCreators = creators
         feed.revision += 1
         return feed
     }
@@ -125,14 +182,18 @@ private actor StreetCatalog {
     func react(_ id: WorkId, kind: ReactionKind) throws -> (ReactionF, StreetFeed) {
         let result = try repository.react(workId: id, collectorId: collector, kind: kind)
         freshness[id] = nil
-        if let index = feed.items.firstIndex(where: { $0.workId == id }) {
-            let summary = try repository.reactionSummary(workId: id, collectorId: collector)
-            feed.items[index].heartCount = summary.heartCount
-            feed.items[index].fireCount = summary.fireCount
-            feed.items[index].reactedHeart = summary.reactedHeart
-            feed.items[index].reactedFire = summary.reactedFire
-            feed.revision += 1
+        let summary = try repository.reactionSummary(workId: id, collectorId: collector)
+        func update(_ items: inout [FeedItemF]) {
+            guard let index = items.firstIndex(where: { $0.workId == id }) else { return }
+            items[index].heartCount = summary.heartCount
+            items[index].fireCount = summary.fireCount
+            items[index].reactedHeart = summary.reactedHeart
+            items[index].reactedFire = summary.reactedFire
         }
+        update(&feed.items)
+        update(&feed.followingTail)
+        feed.contentRevision += 1
+        feed.revision += 1
         return (result, feed)
     }
 
@@ -155,6 +216,7 @@ private actor StreetCatalog {
 @MainActor
 @Observable
 final class StreetAppStore {
+    static let localCreatorID: CreatorId = "local"
     let works: LocalWorkStore
     let location: LocationDropAdapter
     let nowMs: @Sendable () -> UInt64
@@ -173,7 +235,10 @@ final class StreetAppStore {
     @ObservationIgnored private var mapTask: Task<Void, Never>?
     @ObservationIgnored private var selection = UUID()
     @ObservationIgnored private var subscription = UUID()
-    var followingFeed: [FeedItemF] { globalFeed.filter { followed.contains($0.creatorId) } }
+    var followingFeed: [FeedItemF] { (feed.items + feed.followingTail).filter { followed.contains($0.creatorId) } }
+    var followingIsComplete: Bool { nextPage == nil || followed.isEmpty || feed.tailCreators == followed }
+    var feedContentRevision: UInt64 { feed.contentRevision }
+    private let thumbnails = StreetThumbnails()
 
     private init(repository: StreetRepository, works: LocalWorkStore, location: LocationDropAdapter,
                  preferences: UserDefaults, nowMs: @escaping @Sendable () -> UInt64) {
@@ -201,6 +266,8 @@ final class StreetAppStore {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    private(set) var isSimulation = false
+
     /// 位置・時計を注入する場合は、作品、収集記録、フォロー、購読設定も専用領域に分ける。
     static func openSimulation(name: UUID, nowMs: (@Sendable () -> UInt64)? = nil,
                                links: [CatalogLinkF] = [], works: LocalWorkStore? = nil) async throws -> StreetAppStore {
@@ -219,6 +286,7 @@ final class StreetAppStore {
         let drafts = if let works { works } else { await LocalWorkStore.open(directory: directory.appending(path: "works")) }
         let store = StreetAppStore(repository: repo, works: drafts,
                                    location: .simulation(), preferences: defaults, nowMs: clock)
+        store.isSimulation = true
         try await store.load()
         return store
     }
@@ -276,6 +344,10 @@ final class StreetAppStore {
         }
     }
 
+    func loadFollowingFeed() async throws {
+        publishFeed(try await catalog.following(followed))
+    }
+
     private func publishFeed(_ update: StreetFeed) {
         if update.revision > feed.revision { feed = update }
     }
@@ -304,6 +376,24 @@ final class StreetAppStore {
 
     func drop(id: DropId) async throws -> WallDropF {
         try await catalog.read { try $0.dropDetails(id: id) }
+    }
+
+    /// 作者のギャラリーや DROP は、画面で読み込んだ Feed のページに限らず参照できる。
+    func publishedItems(ids: Set<WorkId>) async throws -> [FeedItemF] {
+        let loaded = globalFeed.filter { ids.contains($0.workId) }
+        guard loaded.count < ids.count, nextPage != nil else { return loaded }
+        let collector = catalog.collector
+        return try await catalog.read { repository in
+            var items: [FeedItemF] = []
+            var cursor: WorkId?
+            repeat {
+                try Task.checkCancellation()
+                let page = try repository.feedForCollector(after: cursor, limit: 100, collectorId: collector)
+                items += page.items.filter { ids.contains($0.workId) }
+                cursor = page.next
+            } while cursor != nil && items.count < ids.count
+            return items
+        }
     }
 
     func mapSpots(_ filter: StreetMapFilter) -> [SpotF] {
@@ -346,8 +436,8 @@ final class StreetAppStore {
         return item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeWalking])
     }
 
-    private func reference(_ workId: WorkId) -> PieceReference {
-        let spot = spots.first { $0.workId == workId }
+    private func reference(_ workId: WorkId, at knownSpot: SpotF? = nil) -> PieceReference {
+        let spot = knownSpot ?? spots.first { $0.workId == workId }
         let drop = spot?.dropId ?? globalFeed.first { $0.workId == workId }?.dropId
         return PieceReference(id: workId, spot: spot, dropId: drop)
     }
@@ -356,12 +446,20 @@ final class StreetAppStore {
         try await catalog.piece(reference(workId), fix: location.fix)
     }
 
-    func nearbyPieces(limit: Int = 20) async throws -> [StreetPiece] {
-        try await catalog.visiblePieces(spots.compactMap(\.workId).map(reference), limit: limit, fix: location.fix)
+    func nearbyPieces(limit: Int = 20, includingFaded: Bool = false) async throws -> [StreetPiece] {
+        let refs = spots.compactMap { spot in
+            spot.workId.map { reference($0, at: spot) }
+        }
+        return try await catalog.pieces(refs, limit: limit, includingFaded: includingFaded, fix: location.fix)
     }
 
-    func featuredPieces(limit: Int = 20) async throws -> [StreetPiece] {
-        try await catalog.visiblePieces(globalFeed.map { reference($0.workId) }, limit: limit, fix: location.fix)
+    func featuredPieces(limit: Int = 20, includingFaded: Bool = false, items: [FeedItemF]? = nil) async throws -> [StreetPiece] {
+        let places = Dictionary(spots.compactMap { spot in spot.workId.map { ($0, spot) } },
+                                uniquingKeysWith: { first, _ in first })
+        let refs = (items ?? globalFeed).map { item in
+            PieceReference(id: item.workId, spot: places[item.workId], dropId: item.dropId ?? places[item.workId]?.dropId)
+        }
+        return try await catalog.pieces(refs, limit: limit, includingFaded: includingFaded, fix: location.fix)
     }
 
     func claimDrop(dropId: DropId) async throws -> ClaimReceiptF {
@@ -385,6 +483,13 @@ final class StreetAppStore {
         locker = try await catalog.read { try $0.locker(id: id) }
     }
 
+    func equip(_ rewardId: RewardId, loading: (RewardF) async throws -> Void) async throws {
+        guard let item = locker.items.first(where: { $0.reward.id == rewardId }) else { throw CoreError.NotEntitled }
+        try Task.checkCancellation()
+        try await loading(item.reward)
+        _ = try await equip(rewardId)
+    }
+
     func equip(_ rewardId: RewardId) async throws -> RewardF {
         let id = catalog.collector
         let reward = try await catalog.read { try $0.equip(collectorId: id, rewardId: rewardId) }
@@ -399,9 +504,13 @@ final class StreetAppStore {
 
     func savedWork(id: WorkId) async throws -> SavedWork {
         if let draft = works.works.first(where: { $0.id == id }) {
-            return try SavedWork(bytes: works.canvas(for: draft).bytes)
+            return try await works.decodedCanvas(for: draft).work
         }
         return try await catalog.read { try SavedWork(bytes: $0.showcaseCanvas(workId: id)) }
+    }
+
+    func thumbnail(id: WorkId) async throws -> UIImage {
+        try await thumbnails.image(for: id) { try await self.savedWork(id: id) }
     }
 
     func publish(_ draft: LocalWorkRecord, at spotId: SpotId?) async throws {
@@ -425,19 +534,23 @@ final class StreetAppStore {
         timelapse.start(work.timelapseExport(request: defaultTimelapseExportRequest(speed: speed), scene: scene))
     }
 
-    func openMusicLink(dropId: DropId) async throws -> Bool {
-        let link = try await catalog.read { try $0.dropDetails(id: dropId).musicLink }
-        return await open(link)
+    func openMusicLink(dropId: DropId,
+                       using openURL: (URL) async -> Bool = { await UIApplication.shared.open($0) }) async throws -> Bool {
+        let link = try await drop(id: dropId).musicLink
+        try Task.checkCancellation()
+        return await open(link, using: openURL)
     }
 
-    func openProfileLink(creatorId: CreatorId, kind: UInt8) async throws -> Bool {
+    func openProfileLink(creatorId: CreatorId, kind: UInt8,
+                         using openURL: (URL) async -> Bool = { await UIApplication.shared.open($0) }) async throws -> Bool {
         let creator = try await profile(id: creatorId)
-        return await open(creator.verifiedLinks.first { $0.kind == kind })
+        try Task.checkCancellation()
+        return await open(creator.verifiedLinks.first { $0.kind == kind }, using: openURL)
     }
 
-    private func open(_ link: VerifiedLinkF?) async -> Bool {
+    private func open(_ link: VerifiedLinkF?, using openURL: (URL) async -> Bool) async -> Bool {
         guard let link, let url = URL(string: link.url) else { return false }
-        return await UIApplication.shared.open(url)
+        return await openURL(url)
     }
 
     func setProximityAlerts(_ enabled: Bool) async throws {

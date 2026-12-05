@@ -138,18 +138,40 @@ final class LocalWorkStore {
         let sourceFrame: [Float]?
     }
 
+    // 取込コピーと受領記録は、詳細画面とサムネイルが同時に開いても一緒に更新する。
+    private let importLock = NSLock()
+
     /// 元のバイト列を保持し、検算済みコピーと取込記録の両方が揃った時点で返す。
     func canvas(for record: LocalWorkRecord) throws -> (bytes: Data, recorded: Bool) {
         guard let file = recordFiles[record.id] else { throw CocoaError(.fileNoSuchFile) }
+        return try Self.readCanvas(record, file: file, lock: importLock)
+    }
+
+    func decodedCanvas(for record: LocalWorkRecord) async throws -> (work: SavedWork, recorded: Bool) {
+        guard let file = recordFiles[record.id] else { throw CocoaError(.fileNoSuchFile) }
+        return try await Self.decode(record, file: file, lock: importLock)
+    }
+
+    @concurrent private static func decode(_ record: LocalWorkRecord, file: URL, lock: NSLock) async throws
+        -> (work: SavedWork, recorded: Bool) {
+        try Task.checkCancellation()
+        let source = try readCanvas(record, file: file, lock: lock)
+        return (try SavedWork(bytes: source.bytes), source.recorded)
+    }
+
+    nonisolated private static func readCanvas(_ record: LocalWorkRecord, file: URL, lock: NSLock) throws
+        -> (bytes: Data, recorded: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
         let source = try Data(contentsOf: file.deletingPathExtension().appendingPathExtension("gfxc"))
         if record.canonical == true { return (source, record.reconstructedTiming != true) }
-        let dir = worksDir.appendingPathComponent("imports", isDirectory: true)
+        let dir = file.deletingLastPathComponent().appendingPathComponent("imports", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let digest = SHA256.hash(data: source).map { String(format: "%02x", $0) }.joined()
         let destination = dir.appendingPathComponent(record.id).appendingPathExtension("gfxc")
         let receiptURL = destination.deletingPathExtension().appendingPathExtension("json")
         if let data = try? Data(contentsOf: receiptURL),
-           let receipt = try? decoder.decode(ImportReceipt.self, from: data),
+           let receipt = try? JSONDecoder().decode(ImportReceipt.self, from: data),
            receipt.workID == record.id, receipt.sourceDigest == digest,
            let bytes = try? Data(contentsOf: destination), (try? SavedWork(bytes: bytes)) != nil {
             return (bytes, receipt.recorded)
@@ -160,6 +182,8 @@ final class LocalWorkStore {
         _ = try SavedWork(bytes: bytes)
         let frame = result.sourceFrame.map { [$0.origin, $0.axisU, $0.axisV, $0.normal].flatMap { [$0.x, $0.y, $0.z] } }
         let receipt = ImportReceipt(workID: record.id, sourceDigest: digest, recorded: result.hasRecordedTiming, sourceFrame: frame)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try Self.writeDurably(encoder.encode(receipt), to: receiptURL)
         return (bytes, receipt.recorded)
     }
@@ -172,7 +196,7 @@ final class LocalWorkStore {
         return NSUUID(uuidBytes: bytes).uuidString.lowercased()
     }
 
-    private static func writeDurably(_ bytes: Data, to url: URL) throws {
+    nonisolated private static func writeDurably(_ bytes: Data, to url: URL) throws {
         let tmp = url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: tmp) }
         try bytes.write(to: tmp)
@@ -188,6 +212,8 @@ final class LocalWorkStore {
 
     func delete(_ record: LocalWorkRecord) {
         guard let file = recordFiles.removeValue(forKey: record.id) else { return }
+        importLock.lock()
+        defer { importLock.unlock() }
         try? FileManager.default.removeItem(at: file)
         try? FileManager.default.removeItem(at: file.deletingPathExtension().appendingPathExtension("gfxc"))
         if record.canonical != true {
@@ -198,20 +224,6 @@ final class LocalWorkStore {
             }
         }
         works.removeAll { $0.id == record.id }
-    }
-
-    /// `.workMine` ピンに変換。位置を持たない作品は nil。
-    func mapSpot(for record: LocalWorkRecord) -> MapSpotF? {
-        guard let coordinate = record.coordinate else { return nil }
-        let date = Date(timeIntervalSince1970: record.createdAt)
-        return MapSpotF(
-            id: record.id,
-            kind: .workMine,
-            position: GeoPointF(lat: coordinate.latitude, lon: coordinate.longitude),
-            title: record.title,
-            subtitle: date.formatted(.dateTime.year().month().day().hour().minute()),
-            authorLink: nil
-        )
     }
 
     /// 保存時のデフォルトタイトル。

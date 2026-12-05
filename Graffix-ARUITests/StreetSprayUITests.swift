@@ -71,7 +71,9 @@ final class StreetSprayUITests: XCTestCase {
         XCTAssertTrue(button("tab.spray").isSelected)
         XCTAssertTrue(button("spray.cap.needle").isSelected)
         tap("spray.capWheel")
+        app.reveal(button("spray.color.reward"))
         XCTAssertTrue(button("spray.color.reward").isSelected)
+        app.reveal(button("spray.finish.uvnight"))
         XCTAssertTrue(button("spray.finish.uvnight").isSelected)
     }
 
@@ -149,8 +151,9 @@ final class StreetSprayUITests: XCTestCase {
         app.terminate()
         app.launch()
         tap("tab.feed")
+        app.segmentedControls["feed.section"].buttons["Profile"].tap()
         let saved = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "worksList.row.")).firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        app.reveal(saved)
         saved.tap()
         XCTAssertTrue(app.images["workDetail.scene.preview"].waitForExistence(timeout: 10))
         app.segmentedControls["workDetail.mode"].buttons.element(boundBy: 1).tap()
@@ -186,12 +189,7 @@ final class StreetSprayUITests: XCTestCase {
     }
 
     private func scrollTo(_ target: XCUIElement) {
-        let viewport = app.windows.firstMatch
-        for _ in 0..<5 where !target.isHittable {
-            let from = viewport.coordinate(withNormalizedOffset: .init(dx: 0.028, dy: 0.74))
-            let to = viewport.coordinate(withNormalizedOffset: .init(dx: 0.028, dy: 0.24))
-            from.press(forDuration: 0.06, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0)
-        }
+        app.reveal(target)
     }
 
     func testCapturePhotoAndReelPreviewWithCredits() {
@@ -214,18 +212,12 @@ final class StreetSprayUITests: XCTestCase {
         XCTAssertTrue(share.waitForExistence(timeout: 120), "録画停止後に Reel のプレビューを表示する")
         XCTAssertTrue(share.wait(for: \.isEnabled, toEqual: true, timeout: 60), "クレジット付き Reel の共有準備が完了する")
         tap("capture.share")
-        let activitySheet = app.otherElements["ActivityListView"]
-        XCTAssertTrue(activitySheet.waitForExistence(timeout: 10))
-        for id in ["header.closeButton", "Close", "閉じる", "Cancel", "キャンセル"] {
-            let close = app.buttons[id].firstMatch
-            if close.exists && close.isHittable { close.tap(); break }
-        }
-        for _ in 0..<3 where !activitySheet.waitForNonExistence(timeout: 1) {
-            let top = activitySheet.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.025))
-            let bottom = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.98))
-            top.press(forDuration: 0.1, thenDragTo: bottom, withVelocity: .fast, thenHoldForDuration: 0)
-        }
-        XCTAssertTrue(activitySheet.waitForNonExistence(timeout: 5))
+        let receipt = app.staticTexts["share.received"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 10))
+        XCTAssertTrue(receipt.label.hasSuffix(".mp4"), receipt.label)
+        tap("share.close")
+        XCTAssertTrue(receipt.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
         tap("capture.cancel")
         XCTAssertTrue(button("capture.start").waitForExistence(timeout: 10))
         XCTAssertTrue(button("capture.reel").isSelected)
@@ -234,13 +226,7 @@ final class StreetSprayUITests: XCTestCase {
     private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
     private func button(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
     private func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
-        let target = button(id)
-        XCTAssertTrue(target.waitForExistence(timeout: 12), id, file: file, line: line)
-        if !target.isHittable {
-            let scroll = app.scrollViews.firstMatch
-            if scroll.exists { scroll.swipeUp() }
-        }
-        target.tap()
+        app.tapButton(id, file: file, line: line)
     }
 
     private func paint(_ wall: XCUIElement, from: CGVector, to: CGVector) {

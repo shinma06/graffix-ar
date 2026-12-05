@@ -16,6 +16,11 @@ final class TimelapseExportModel {
 
     func start(_ job: TimelapseExport) {
         guard task == nil else { return }
+        do { try exported?.discard() } catch {
+            errorMessage = "前回の動画を削除できませんでした。"
+            return
+        }
+        exported = nil
         progress = 0
         errorMessage = nil
         isExporting = true

@@ -45,7 +45,7 @@ Feed には完成作品、壁上の再生クリップ、開催中・予告の WA
 | Drop Magenta | `#FF82C2` | DROP・開催中 | Concrete Slate 上 6.34:1 |
 | Legal Emerald | `#63EAAF` | 許諾確認済みの壁 | Concrete Slate 上 9.56:1 |
 
-日本語はシステム書体、見出しは Title 2 Bold、作者と曲は Headline、本文は Body、時間と距離は等幅数字。Dynamic Type 最大でも操作を縦に並べて読める。タップ領域は44 pt角以上。獲得時は一度の明瞭な振動、噴射中は連続的な手応え、振った瞬間は短い金属音。音・触覚を個別に切れ、状態は文字・形・VoiceOver でも伝える。Reduce Motion では発光ビーコンと Plasma の時間変化を静止させる。
+日本語はシステム書体、4タブの画面見出しは Large Title の Black・Condensed・Italic、セクション見出しは Title 2 Bold、作者と曲は Headline、本文は Body、時間と距離は等幅数字。Dynamic Type 最大でも操作を縦に並べて読める。タップ領域は44 pt角以上。獲得時は一度の明瞭な振動、噴射中は連続的な手応え、振った瞬間は短い金属音。音・触覚を個別に切れ、状態は文字・形・VoiceOver でも伝える。Reduce Motion では発光ビーコンと Plasma の時間変化を静止させる。
 
 ## 公開と街の作法
 

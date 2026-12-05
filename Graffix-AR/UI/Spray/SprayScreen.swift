@@ -71,6 +71,7 @@ struct SprayScreen: View {
         }
         .onChange(of: panel) { studio.press(false) }
         .onDisappear { triggerRelease?.cancel(); studio.stop() }
+        .accessibilityHidden(panel != nil)
         .sheet(item: $panel) { panel in
             switch panel {
             case .can: tools

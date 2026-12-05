@@ -131,6 +131,7 @@ struct StudioWall: View {
     let studio: SprayStudio
     let configure: () -> Void
     @State private var aim: CGPoint?
+    @State private var eventClock = StrokeEventClock()
     @State private var accessibleSpray: Task<Void, Never>?
 
     var body: some View {
@@ -151,10 +152,11 @@ struct StudioWall: View {
                         .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
                             .onChanged { value in
                                 aim = value.location
-                                studio.virtual.aim(at: value.location, in: rect, time: .now + .seconds(value.time.timeIntervalSinceNow))
+                                studio.virtual.aim(at: value.location, in: rect, time: eventClock.time(for: value.time))
                             }
                             .onEnded { value in
-                                studio.virtual.endAim(at: value.location, in: rect, time: .now + .seconds(value.time.timeIntervalSinceNow))
+                                studio.virtual.endAim(at: value.location, in: rect, time: eventClock.time(for: value.time))
+                                eventClock = StrokeEventClock()
                             })
                         .accessibilityElement().accessibilityLabel("仮想壁。指でなぞって描く")
                         .accessibilityAddTraits(.isButton)
@@ -194,6 +196,6 @@ struct StudioWall: View {
             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
         }
         .aspectRatio(1, contentMode: .fit)
-        .onDisappear { accessibleSpray?.cancel(); studio.press(false) }
+        .onDisappear { eventClock = StrokeEventClock(); accessibleSpray?.cancel(); studio.press(false) }
     }
 }

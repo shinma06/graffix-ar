@@ -171,6 +171,14 @@ pub fn rgba8(color: [u16; 4]) -> [u8; 4] {
     let [r, g, b, a] = color.map(|v| (f32::from(v) * gain / 257.).round() as u8);
     clamp_premultiplied([r, g, b], a)
 }
+#[cfg(test)]
+#[test]
+fn thin_film_coverage_is_applied_after_accumulation() {
+    assert_eq!(rgba8([100, 75, 25, 100]), [1, 1, 0, 1]);
+    assert_eq!(rgba8([2621, 1311, 0, 2621]), [15, 8, 0, 15]);
+    assert_eq!(rgba8([6554, 3277, 0, 6554]), [26, 13, 0, 26]);
+}
+
 #[cfg(kani)]
 mod proofs {
     #[kani::proof]

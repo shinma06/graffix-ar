@@ -681,40 +681,54 @@ mod tests {
                 Framing::Distance(6.),
             ] {
                 let view = view_for(doc.bounds(), framing, 240, 180);
-                let render =
-                    |r, light| compose(r, view, scene(light, Material::Concrete), doc.bounds(), 0);
-                let empty = LiveRaster::default();
-                let day = render(&empty, Lighting::Day);
-                let dusk = render(&empty, Lighting::Dusk);
-                let night = render(&empty, Lighting::Night);
-                for ((n, e), d) in night
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(dusk.as_chunks::<4>().0)
-                    .zip(day.as_chunks::<4>().0)
-                {
-                    assert!(luminance(n) < luminance(e) && luminance(e) < luminance(d));
+                for material in [Material::Concrete, Material::Brick, Material::MetalShutter] {
+                    let render =
+                        |r, light| compose(r, view, scene(light, material), doc.bounds(), 0);
+                    let empty = LiveRaster::default();
+                    let day = render(&empty, Lighting::Day);
+                    let dusk = render(&empty, Lighting::Dusk);
+                    let night = render(&empty, Lighting::Night);
+                    for ((n, e), d) in night
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dusk.as_chunks::<4>().0)
+                        .zip(day.as_chunks::<4>().0)
+                    {
+                        assert!(luminance(n) < luminance(e) && luminance(e) < luminance(d));
+                    }
+                    if finish == FinishF::UvNight {
+                        assert_eq!(render(&paint, Lighting::Day), day);
+                    }
+                    let lit = render(&paint, Lighting::Night);
+                    let center = (90 * 240 + 120) * 4;
+                    if finish == FinishF::UvNight
+                        && matches!(framing, Framing::Distance(m) if m == 3.)
+                        && material == Material::Concrete
+                    {
+                        // The paint center and unpainted edge independently exercise emission and spill.
+                        for (dx, reference) in [(0, [237u8, 162, 254]), (6, [106, 78, 132])] {
+                            let offset = center + dx * 4;
+                            for (actual, expected) in lit[offset..offset + 3].iter().zip(reference) {
+                                assert!(actual.abs_diff(expected) <= 1, "night UV at x+{dx}: {actual} vs {expected}");
+                            }
+                        }
+                    }
+                    assert!(
+                        luminance(&lit[center..center + 4])
+                            > luminance(&night[center..center + 4]) + 25.
+                    );
+                    assert!(
+                        (121..160).any(|x| {
+                            let i = (90 * 240 + x) * 4;
+                            paint
+                                .sample(LayerId::BASE, view.wall_at(x as u32, 90), 0)
+                                .is_none()
+                                && lit[i + 2] > night[i + 2].saturating_add(3)
+                        }),
+                        "missing spill for {finish:?} at {framing:?}"
+                    );
                 }
-                if finish == FinishF::UvNight {
-                    assert_eq!(render(&paint, Lighting::Day), day);
-                }
-                let lit = render(&paint, Lighting::Night);
-                let center = (90 * 240 + 120) * 4;
-                assert!(
-                    luminance(&lit[center..center + 4])
-                        > luminance(&night[center..center + 4]) + 25.
-                );
-                assert!(
-                    (121..160).any(|x| {
-                        let i = (90 * 240 + x) * 4;
-                        paint
-                            .sample(LayerId::BASE, view.wall_at(x as u32, 90), 0)
-                            .is_none()
-                            && lit[i + 2] > night[i + 2].saturating_add(3)
-                    }),
-                    "missing spill for {finish:?} at {framing:?}"
-                );
             }
         }
     }

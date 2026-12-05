@@ -9,7 +9,7 @@ Graffix AR は iPhone で街の壁に描き、世界の作家と音楽に出会�
 | Map | 公認壁、夜光作品、コラボの開催地点と報酬から歩く先を選ぶ |
 | Feed & Profile | 作者・曲・作品を辿り、シーンを試し、動画を書き出し、集めた道具を選ぶ |
 
-現行アプリは AR の壁面検出・ロック、描画、端末保存、地図、作品詳細のプレビュー・再生・動画共有を備えます。4体験と GFXC の実装契約、各 Wave の担当と受入条件は[仕様索引](docs/specs/README.md)と[受入表](docs/verification/ACCEPTANCE_MATRIX.md)にあります。
+Street で壁の作品と DROP を見つけ、Spray で描いて保存できます。Map は4都市の壁を案内します。Feed & Profile では作者をフォローし、Locker の報酬を装備し、作品スタジオで照明と1080p動画を確認できます。4体験と GFXC の実装契約、各 Wave の担当と受入条件は[仕様索引](docs/specs/README.md)と[受入表](docs/verification/ACCEPTANCE_MATRIX.md)にあります。
 
 ## 手元で動かす
 
@@ -21,7 +21,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 open Graffix-AR.xcodeproj
 ```
 
-実機ではカメラの権限を許可し、垂直面を選んでロックしてから描きます。Simulator ではシードした作品一覧と詳細を UI テストで確認できます。Virtual Street Wall の E2E は Wave 2 の受入項目です。
+実機ではカメラの権限を許可し、垂直面を選んでロックしてから描きます。Simulator の UI テストは作品スタジオ4件、Street・Spray 4件、4タブを横断する2件です。Map で選んだ作品を Street で開いて現地で獲得した報酬を Spray に装填し、Feed から作者・作品スタジオを開いて動画を書き出します。
 
 ## 設計を変更するとき
 

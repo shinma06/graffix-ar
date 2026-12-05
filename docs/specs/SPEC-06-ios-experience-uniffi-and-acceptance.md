@@ -77,14 +77,14 @@ W1-B は確保済みの容量と要求容量を照合し、W2-A は同じ GPU �
 | AR Photo / Reel | `capture.{photo,reel,start,stop,preview,creditArtist,creditTrack,occlusion,share,save,cancel}`。初期クレジットは両方 ON。共有前にプレビュー、キャンセルで一時ファイル削除 |
 | Spray の操作と選択 | `spray.{lock,virtualWall,trigger,pressure,tilt,shake,shakeRing,distance,flareReticle,capWheel,undo,redo,save}`、`spray.mode.<key>`、`spray.cap.<key>`、`spray.finish.<key>`、`spray.color.<key>`、`spray.{audio,haptics}` |
 | 層と仮想入力 | `spray.layers.{list,rows,add}`、`spray.layer.<id>.{select,visible,forward,backward,remove}`、`spray.role.<key>`、`virtual.{pointer,distance,tilt,pressure,exit}`、`virtual.light.<key>`、`virtual.material.<key>` |
-| Map の選択、地点・報酬・徒歩案内・通知 | `map.{list,filters,region,subscribe,unsubscribe}`、`map.filter.<key>`、`map.pin.<id>`、`map.row.<id>`、`map.spot.{detail,reward,window,walk,openStreet}` |
-| Feed、プロフィール、公開、Locker | `feed.{list,refresh,offline}`、`feed.item.<id>`、`feed.{replay,drop,profile}`、`profile.{name,verified,works,locker,publish,unpublish}`、`profile.link.<key>`、`profile.work.<id>`、`locker.reward.<id>`、`locker.{equip,source}` |
-| 作品詳細、Scene Lighting Preview、タイムラプス・動画 | `worksList.row.<id>`、`workDetail.mode`、`workDetail.scene.{lighting,material,distance,preview,caption}`、`workDetail.scene.wallColor.<id>`、`workDetail.timelapse.{preview,playPause,scrubber,speed,status,export,cancel,credit}` |
+| Map の選択、地点・報酬・徒歩案内・通知 | `map.{list,filters,region,locate,subscribe,unsubscribe}`、`map.filter.<key>`、`map.filters.expand`、`map.city.<key>`、`map.pin.<id>`、`map.row.<id>`、`map.spot.{detail,works,reward,window,walk,openStreet,openDrop,close,retry,teleport}` |
+| Feed、プロフィール、公開、Locker | `feed.{section,list,scope,refresh,retry,more,offline}`、`feed.item.<id>`、`feed.{replay,drop,profile,musicLink}`、`feed.{heart,fire}.<id>`、`profile.{name,verified,works,follow,locker,retry,publish,unpublish}`、`profile.publish.{spot,confirm,cancel}`、`profile.link.<key>`、`profile.work.<id>`、`locker.reward.<id>`、`locker.{equip,source}` |
+| 作品詳細、Scene Lighting Preview、タイムラプス・動画 | `worksList.row.<id>`、`workDetail.{mode,retry}`、`workDetail.scene.{lighting,material,distance,preview,caption}`、`workDetail.scene.wallColor.<id>`、`workDetail.timelapse.{preview,playPause,scrubber,speed,status,timingNote,progress,export,cancel,credit}` |
 
-現行の `workDetail.timelapse.legacyNote` は記録時刻のない作品の表示と回帰テストで使う。Wave 3 が `WorkDetailView` を置換するまで保持し、置換時に取込済み作品の説明とテストを同時更新する。
+Feed の Profile から保存作品を選ぶと作品スタジオが開く。記録時刻のない作品は `workDetail.timelapse.timingNote` で再構成した時刻を説明する。Debug の共有先は実際の非空ファイルを受け取り、`share.received` と `share.close` で受領・復帰を確認する。
 
 仮想入力のスライダーは VoiceOver の増減に対応。Scene と Virtual は Day/Dusk/Night × Concrete/Brick/MetalShutter。AR Reel は取得に遅延があるとき、次の壁画像を取得時刻のコマに置き、間のコマを直前の画像で埋める。停止後の尺には最後の表示を使う。AR Reel は縦1080×1920、30 fps、最大30秒の H.264、権利確認済みのアプリ生成音のみ任意で含む。Timelapse MP4 は横1920×1080、30 fps、最大60秒、末尾45フレームは完成画。作品の縦横比を保ち余白を入れる。×1/2/4/8 再生・シーク、書出しの進捗・取消を備える。音楽リンクの再生音や周囲のマイク音を自動収録しない。
 
 Simulator は Debug 引数で専用ストア・固定時計・壁・照度・位置・人物マスク・共有先記録を注入する。Day/Night の画像、パッチ二面、音指令、獲得前後、動画のデコード結果を assert して xcresult に付ける。実写の壁、人物遮蔽、音・手応えの観察条件は[受入表](../verification/ACCEPTANCE_MATRIX.md)に従う。
 
-Street へ移る要求は WorkId と DROP シートを開く指定を持つ。要求は初期 Feed の範囲外も解決し、対象作品の読込が終わってから該当シートを表示する。仮想壁のドラッグは終点・解放を含む時刻順の入力列とし、同じ正方形に表示と入力を対応させる。
+Street へ移る要求は WorkId と DROP シートを開く指定を持つ。要求は初期 Feed の範囲外も解決し、対象作品の読込が終わってから該当シートを表示する。仮想壁は距離200 mmを初期値とする。ドラッグの最初の標本を単調時計に対応させ、以後は同じジェスチャー内の時刻差を使う。移動を観測した後の配送途切れは次の標本まで補間を待ち、同じ位置の押下を確認して静止噴射を継続する。終点・解放も時刻順に渡し、同じ正方形に表示と入力を対応させる。

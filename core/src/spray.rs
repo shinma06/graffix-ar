@@ -135,7 +135,7 @@ impl Painter {
         let mut batch = Batch::default();
         let elapsed = now - self.last_ms;
         let minor_mm = shape.side_mm.min(shape.up_mm).min(shape.down_mm);
-        let spacing_mm = (0.35 * f32::from(minor_mm)).max(2.);
+        let spacing_mm = (0.35 * f32::from(minor_mm)).max(3.5);
         let distance_mm = (uv - self.previous).len() * 1000.;
         let time_steps = elapsed / 16;
         let distance_steps = (distance_mm / spacing_mm).ceil() as u32;
@@ -174,7 +174,7 @@ impl Painter {
             let point = start + delta * fraction;
             let at = self.last_ms + covered_ms * i / steps;
             let dose = (mass * i / steps - mass * (i - 1) / steps) as u16;
-            self.sample(point, n, at, (shape, dose), cells, &mut batch);
+            self.sample(point, n, at, (shape, dose, spatial), cells, &mut batch);
             self.previous = point;
         }
         self.last_ms += covered_ms;
@@ -185,7 +185,7 @@ impl Painter {
         uv: Vec2,
         n: Nozzle,
         now: u32,
-        (shape, dose): (Cone, u16),
+        (shape, dose, spatial): (Cone, u16, bool),
         cells: &Cells,
         b: &mut Batch,
     ) {
@@ -225,6 +225,12 @@ impl Painter {
                 ..dab
             });
         }
+        // A separate 1 mm speck below half an RGBA8 level cannot be seen, even
+        // at full coverage with the thin-film gain. Preserve normal spray timing.
+        let mist_flow = dose / 12;
+        if mist_flow == 0 || (spatial && mist_flow < 7) {
+            return;
+        }
         for pair in words[4..].as_chunks::<2>().0 {
             let u = (i64::from(pair[0] % 2001) - 1000) * i64::from(dab.side_mm) / 800;
             let t = i64::from(pair[1] % 2001) - 1000;
@@ -236,11 +242,11 @@ impl Painter {
                 side_mm: 1,
                 up_mm: 1,
                 down_mm: 1,
-                flow_bps: dose / 12,
+                flow_bps: mist_flow,
                 softness_bps: 0,
                 ..dab
             };
-            if mist.flow_bps > 0 && mist.u_m.abs() <= 1000. && mist.v_m.abs() <= 1000. {
+            if mist.u_m.abs() <= 1000. && mist.v_m.abs() <= 1000. {
                 b.marks.push(mist)
             }
         }
@@ -284,6 +290,66 @@ mod tests {
             assert_eq!((drips, cells[&(LayerId::BASE, 0, 0)].0), expected);
         }
     }
+    #[test]
+    fn fractional_spatial_intervals_carry_mass_and_omit_invisible_mist() {
+        let nozzle = Nozzle {
+            distance_mm: 200,
+            tilt_mdeg: 0,
+            speed_mm_s: 2300,
+            pressure: 9991,
+            shake: 10000,
+            cap: SprayCapF::Needle,
+            assisted: false,
+            layer: LayerId::BASE,
+        };
+        let mut painter = Painter::begin(0, Vec2::new(0., 0.), 0);
+        let cells = Cells::new();
+        let initial = painter.advance(Vec2::new(0., 0.), nozzle, 0, true, &cells);
+        let flow = u32::from(initial.flow);
+        assert_ne!(flow % 16, 0);
+        let mut total = 0;
+        for i in 1..=16 {
+            let batch = painter.advance(
+                Vec2::new(i as f32 * 0.030, 0.),
+                nozzle,
+                i * 3,
+                false,
+                &cells,
+            );
+            assert_eq!(batch.dabs, 9);
+            assert!(batch.marks.iter().all(|m| m.kind != MarkKindF::Mist));
+            total += batch
+                .marks
+                .iter()
+                .filter(|m| m.kind == MarkKindF::Dab)
+                .map(|m| u32::from(m.flow_bps))
+                .sum::<u32>();
+            assert_eq!(total, flow * i * 3 / 16);
+        }
+        let shape = spray_flare_cone(200, 0, nozzle.cap as u8);
+        for (dose, spatial, expected) in
+            [(11, false, 0), (12, false, 2), (72, true, 0), (84, true, 2)]
+        {
+            let mut batch = Batch::default();
+            painter.sample(
+                Vec2::new(0., 0.),
+                nozzle,
+                50,
+                (shape, dose, spatial),
+                &cells,
+                &mut batch,
+            );
+            assert_eq!(
+                batch
+                    .marks
+                    .iter()
+                    .filter(|m| m.kind == MarkKindF::Mist)
+                    .count(),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn fast_strokes_conserve_dose_and_cover_every_centerline_pixel_for_every_cap() {
         use crate::live::{LiveRaster, Update};

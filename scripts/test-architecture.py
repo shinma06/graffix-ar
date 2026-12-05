@@ -80,6 +80,7 @@ def run(publication_errors, kit_errors, cargo_config_errors, kernel_entries, rep
             file_case(prefix + "/Fixture.swift", "// GFXC v4", "canonical")
             file_case("Nested/" + prefix + "/Fixture.swift", "func take() {}", "belongs in Rust")
         file_case(swift, 'let s = "https://example.org/"', "construct the link")
+        file_case("Graffix-AR/Map/WorkPinProvider.swift", 'let url = "https://example.com/sample_tokyo_writer"', "construct the link")
         file_case(swift, "let heat = 50 * hearts + 125 * fires", "reaction heat")
 
         kit = root / "scripts/pdd"
