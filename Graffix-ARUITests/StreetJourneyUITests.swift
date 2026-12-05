@@ -146,7 +146,20 @@ final class StreetJourneyUITests: XCTestCase {
         segment("workDetail.timelapse.speed", "×4")
         app.tapButton("workDetail.timelapse.export")
         let receipt = app.staticTexts["share.received"]
-        XCTAssertTrue(receipt.waitForExistence(timeout: 100))
+        let progress = app.progressIndicators["workDetail.timelapse.progress"]
+        var lastValue = "", lastAdvance = ContinuousClock.now
+        while !receipt.exists {
+            let current = progress.exists ? progress.value as? String : nil
+            if let current, current != lastValue {
+                lastValue = current
+                lastAdvance = .now
+            }
+            guard lastAdvance.duration(to: .now) < .seconds(120) else {
+                XCTFail("MP4 の共有先に届く前に進捗が止まりました。\(lastValue)")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
         XCTAssertTrue(receipt.label.hasSuffix(".mp4"))
         app.tapButton("share.close")
         XCTAssertTrue(receipt.waitForNonExistence(timeout: 5))

@@ -79,7 +79,7 @@ W1-B は確保済みの容量と要求容量を照合し、W2-A は同じ GPU �
 | 層と仮想入力 | `spray.layers.{list,rows,add}`、`spray.layer.<id>.{select,visible,forward,backward,remove}`、`spray.role.<key>`、`virtual.{pointer,distance,tilt,pressure,exit}`、`virtual.light.<key>`、`virtual.material.<key>` |
 | Map の選択、地点・報酬・徒歩案内・通知 | `map.{list,filters,region,locate,subscribe,unsubscribe}`、`map.filter.<key>`、`map.filters.expand`、`map.city.<key>`、`map.pin.<id>`、`map.row.<id>`、`map.spot.{detail,works,reward,window,walk,openStreet,openDrop,close,retry,teleport}` |
 | Feed、プロフィール、公開、Locker | `feed.{section,list,scope,refresh,retry,more,offline}`、`feed.item.<id>`、`feed.{replay,drop,profile,musicLink}`、`feed.{heart,fire}.<id>`、`profile.{name,verified,works,follow,locker,retry,publish,unpublish}`、`profile.publish.{spot,confirm,cancel}`、`profile.link.<key>`、`profile.work.<id>`、`locker.reward.<id>`、`locker.{equip,source}` |
-| 作品詳細、Scene Lighting Preview、タイムラプス・動画 | `worksList.row.<id>`、`workDetail.{mode,retry}`、`workDetail.scene.{lighting,material,distance,preview,caption}`、`workDetail.scene.wallColor.<id>`、`workDetail.timelapse.{preview,playPause,scrubber,speed,status,timingNote,export,cancel,credit}` |
+| 作品詳細、Scene Lighting Preview、タイムラプス・動画 | `worksList.row.<id>`、`workDetail.{mode,retry}`、`workDetail.scene.{lighting,material,distance,preview,caption}`、`workDetail.scene.wallColor.<id>`、`workDetail.timelapse.{preview,playPause,scrubber,speed,status,timingNote,progress,export,cancel,credit}` |
 
 Feed の Profile から保存作品を選ぶと作品スタジオが開く。記録時刻のない作品は `workDetail.timelapse.timingNote` で再構成した時刻を説明する。Debug の共有先は実際の非空ファイルを受け取り、`share.received` と `share.close` で受領・復帰を確認する。
 

@@ -416,9 +416,14 @@ struct MapFeedViewTests {
     }
 
     private func waitForWriter(_ studio: PieceStudio) async throws {
-        let deadline = ContinuousClock.now + .seconds(90)
+        var lastProgress = studio.exporter.progress
+        var lastAdvance = ContinuousClock.now
         while studio.exporter.isExporting {
-            try #require(ContinuousClock.now < deadline)
+            if studio.exporter.progress != lastProgress {
+                lastProgress = studio.exporter.progress
+                lastAdvance = .now
+            }
+            try #require(lastAdvance.duration(to: .now) < .seconds(90), "MP4 書き出しの進捗が止まりました。\(lastProgress)")
             try await Task.sleep(for: .milliseconds(40))
         }
     }

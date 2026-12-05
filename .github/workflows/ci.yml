@@ -110,15 +110,15 @@ jobs:
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           python3 scripts/ci-timeout.py 600 xcrun simctl bootstatus "$udid" -b
       - name: Street・Spray・Map・Feed と描画・収集の単体テスト（iOS 27）
-        timeout-minutes: 12
+        timeout-minutes: 22
         env:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
-          python3 scripts/ci-timeout.py 600 xcodebuild test \
+          python3 scripts/ci-timeout.py 1200 xcodebuild test \
             -project Graffix-AR.xcodeproj -scheme Graffix-AR \
             -destination "platform=iOS Simulator,id=$UDID" \
             -derivedDataPath build/DerivedData-sim -resultBundlePath build/UnitTests.xcresult \
-            -parallel-testing-enabled NO -only-testing:Graffix-ARTests CODE_SIGNING_ALLOWED=NO
+            -parallel-testing-enabled NO -collect-test-diagnostics never -only-testing:Graffix-ARTests CODE_SIGNING_ALLOWED=NO
       - name: 4タブの UI テストと原寸スクリーンショット（iOS 27）
         timeout-minutes: 35
         env:

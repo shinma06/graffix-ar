@@ -329,6 +329,8 @@ private struct StudioControls: View {
             if studio.exporter.isExporting {
                 ProgressView(value: studio.exporter.progress) { Text("MP4 を書き出し中") }
                     currentValueLabel: { Text(studio.exporter.progress, format: .percent) }
+                    .accessibilityValue(studio.exporter.progress.formatted(.percent))
+                    .accessibilityIdentifier("workDetail.timelapse.progress")
                 Button("書き出しを取り消す", role: .cancel) { studio.exporter.cancel() }
                     .buttonStyle(StreetControlStyle(tint: StreetTheme.cyan)).accessibilityIdentifier("workDetail.timelapse.cancel")
             } else {
